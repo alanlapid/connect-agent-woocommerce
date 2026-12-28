@@ -29,7 +29,7 @@ final class Notifications
                 self::queue($order, mb_substr(sprintf('%s wrote about order %s: %s', self::shop(), $order->get_order_number(), $note), 0, 4000));
             }
         });
-        add_action(self::HOOK, [self::class, 'send'], 10, 4);
+        add_action(self::HOOK, [self::class, 'send'], 10, 5);
     }
 
     private static function shop(): string
@@ -47,27 +47,74 @@ final class Notifications
     {
         $user = $order->get_customer_id();
         if ($user && self::connected($user)) {
-            as_enqueue_async_action(self::HOOK, [$user, $text, Util::uuid(), 1], self::GROUP);
+            as_enqueue_async_action(self::HOOK, [$user, $text, Util::uuid(), 1, $order->get_id()], self::GROUP);
         }
     }
 
-    public static function send(int $user, string $text, string $messageId, int $attempt): void
+    /** $order: the order it is about, or 0. Under 0.2, with the playbook's news on, it goes as an `inform` [proposal 0007]. */
+    public static function send(int $user, string $text, string $messageId, int $attempt, int $order = 0): void
     {
         if (!self::connected($user)) {
             return;
         }
         try {
-            $sent = Plugin::kit()->inbox->send((string) $user, $text, $messageId);
+            $kit = Plugin::kit();
+            $held = $kit->connections->ofAccount((string) $user);
+            // Only where the provider says it reads moves, on a connection of 0.2. Everywhere else, the message of v0.1.
+            $asMove = $order && $held && $kit->playbook && \Xac\Playbook::entry($kit->playbook, 'inform', ShopPlaybook::NEWS) && $kit->inbox->moveProblem($held) === null;
+            $sent = $asMove ? $kit->inbox->move((string) $user, 'inform', ['category' => ShopPlaybook::NEWS, 'subject' => (string) $order, 'text' => $text, 'messageId' => $messageId])
+                : $kit->inbox->send((string) $user, $text, $messageId);
         } catch (XacError $e) {
             if (in_array($e->code_, ['unknown', 'busy', 'unavailable'], true) && $attempt < 6) {
-                as_schedule_single_action(time() + max($e->retryAfter, 30 * (2 ** $attempt)), self::HOOK, [$user, $text, $messageId, $attempt + 1], self::GROUP);
+                as_schedule_single_action(time() + max($e->retryAfter, 30 * (2 ** $attempt)), self::HOOK, [$user, $text, $messageId, $attempt + 1, $order], self::GROUP);
                 return;
             }
             throw $e; // Action Scheduler records it
         }
+        self::remember($user, ['id' => $sent['id'], 'text' => $text, 'at' => time()] + ($order ? ['order' => $order] : []));
+    }
+
+    /** The last 10 messages to the agent of this customer, for the page in My account. */
+    public static function remember(int $user, array $message): void
+    {
         $list = get_user_meta($user, '_xac_wc_messages', true);
         $list = is_array($list) ? $list : [];
-        $list[] = ['id' => $sent['id'], 'text' => $text, 'at' => time()];
+        $list[] = $message;
         update_user_meta($user, '_xac_wc_messages', array_slice($list, -10));
+    }
+
+    /**
+     * The provider rang, and the message has something new [proposal 0009]: the shop hears of a reply at once, as a
+     * private note on the order. The text is from a stranger: it is written out as text, with nothing hidden.
+     */
+    public static function updated(array $news): void
+    {
+        $user = (int) $news['account'];
+        $list = get_user_meta($user, '_xac_wc_messages', true);
+        foreach (is_array($list) ? $list : [] as $n => $m) {
+            if (($m['id'] ?? null) !== $news['id'] || empty($m['order'])) {
+                continue;
+            }
+            $order = wc_get_order((int) $m['order']);
+            if (!$order || $order->get_customer_id() !== $user) {
+                return;
+            }
+            $noted = (array) ($m['noted'] ?? []);
+            foreach ($news['replies'] as $r) {
+                $mark = hash('sha256', $r['id'] . "\n" . $r['text']);
+                if (in_array($mark, $noted, true)) {
+                    continue;
+                }
+                $order->add_order_note(sprintf('Reply from the customer’s agent%s: %s', $r['ai'] ? ' (written by AI)' : '', esc_html(Util::visible(mb_substr($r['text'], 0, 2000)))));
+                $noted[] = $mark;
+            }
+            if (!empty($news['given']) && empty($m['given'])) {
+                $order->add_order_note('The customer lent what you asked for through their agent. It shows in the Connect Agent box of this order until its time ends.');
+                $list[$n]['given'] = true;
+            }
+            $list[$n]['noted'] = array_slice($noted, -20);
+            update_user_meta($user, '_xac_wc_messages', $list);
+            return;
+        }
     }
 }
