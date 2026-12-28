@@ -1,0 +1,1 @@
+connect-agent.js is the standard button of xAgentConnect (https://xagentconnect.com/developers/button), unchanged, Apache-2.0.

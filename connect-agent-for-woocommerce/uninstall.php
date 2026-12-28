@@ -1,0 +1,33 @@
+<?php
+defined('WP_UNINSTALL_PLUGIN') || exit;
+global $wpdb;
+// End every connection at its provider before the keys to do so are gone.
+if (class_exists('WooCommerce')) {
+    foreach (['Support', 'Jose', 'Http', 'Discovery', 'Connections', 'OAuth', 'Trust', 'Schema', 'Inbox', 'Actions', 'Kit'] as $file) {
+        require_once __DIR__ . "/includes/core/$file.php";
+    }
+    foreach (['DbStore', 'Actions', 'Plugin', 'Account'] as $file) {
+        require_once __DIR__ . "/includes/wp/$file.php";
+    }
+    try {
+        $began = time(); // providers that do not answer must not hold the removal for ever
+        $left = 0;
+        foreach ((new Xac\Wp\DbStore())->due('connection', PHP_INT_MAX, 200) as $held) {
+            if (time() - $began > 30) {
+                $left++;
+                continue;
+            }
+            Xac\Wp\Plugin::kit()->oauth->end(['id' => $held['id'], 'value' => $held['value']]);
+        }
+        if ($left) {
+            error_log("[xagentconnect] uninstall: $left connections were not revoked at their provider"); // phpcs:ignore
+        }
+    } catch (Throwable $e) {
+        error_log('[xagentconnect] uninstall: ' . $e->getMessage()); // phpcs:ignore
+    }
+}
+$wpdb->query("DROP TABLE IF EXISTS {$wpdb->prefix}xac_records"); // phpcs:ignore
+delete_option('xac_wc_key');
+delete_option('xac_wc_settings');
+delete_option('xac_wc_db');
+delete_metadata('user', 0, '_xac_wc_messages', '', true);
