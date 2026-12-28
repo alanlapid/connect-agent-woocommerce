@@ -27,4 +27,12 @@ global $wpdb;
 $s->create($k, $id . 'x', ['secret' => 'refresh-token-value']);
 $ok(!str_contains((string) $wpdb->get_var($wpdb->prepare('SELECT value FROM ' . Xac\Wp\DbStore::table() . ' WHERE id = %s', $id . 'x')), 'refresh-token'), 'stored encrypted');
 $wpdb->query($wpdb->prepare('DELETE FROM ' . Xac\Wp\DbStore::table() . ' WHERE kind = %s', $k));
+// Every playbook the settings screen can produce is one a provider accepts [proposal 0007, 2].
+foreach ([[1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 1]] as [$i, $q, $f]) {
+    $doc = Xac\Wp\ShopPlaybook::document(['actions' => Xac\Wp\ShopActions::ALL, 'playbook' => ['inform' => $i, 'ask' => $q, 'offer' => $f]]);
+    $client = 'https://shop.example/.well-known/agent-client/client.json';
+    $ok($doc !== null && Xac\Playbook::problem(['playbook_version' => Xac\Playbook::VERSION, 'client_id' => $client] + $doc, $client) === null, "playbook $i$q$f is valid");
+}
+$ok(Xac\Wp\ShopPlaybook::document(['actions' => ['order_status'], 'playbook' => ['inform' => 0, 'ask' => 0, 'offer' => 1]]) === null, 'no proposal without request_cancellation');
+$ok(Xac\Wp\ShopPlaybook::document(['actions' => [], 'playbook' => ['inform' => 1, 'ask' => 1, 'offer' => 1]]) === null, 'no playbook without actions');
 echo $bad ? "$bad failed\n" : "store: ok\n";

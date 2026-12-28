@@ -37,7 +37,7 @@ final class ShopPlaybook
                 'datum' => ['name' => 'tel', 'label' => 'A phone number for the courier', 'type' => 'tel'], 'max_keep_days' => 14, 'limits' => ['pending' => 1, 'per_day' => 2, 'max_days' => 7]];
         }
         if (self::offers($s)) {
-            $moves[] = ['move' => 'propose', 'category' => self::DELAY, 'title' => 'When an order you have is delayed: keep waiting for it, or ask the shop to cancel it',
+            $moves[] = ['move' => 'propose', 'category' => self::DELAY, 'title' => 'An order you have is delayed: keep waiting, or ask the shop to cancel it',
                 'reason' => 'You have an order with us and it will take longer than we said', 'tools' => self::DELAY_TOOLS, 'limits' => ['pending' => 1, 'per_day' => 2, 'max_days' => 7]];
         }
         if (!$moves || !$s['actions']) {

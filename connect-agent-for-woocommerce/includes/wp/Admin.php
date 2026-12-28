@@ -171,7 +171,7 @@ final class Admin
 
         echo '<h3>What your shop may start with an agent</h3><p>Published as a list that every customer can read. Each kind stays off for a customer until they turn it on at their provider, and you send nothing they did not allow.</p>';
         $box('playbook[inform]', '1', !empty($s['playbook']['inform']), 'Order updates, as a kind the customer can turn on and off');
-        echo '<p class="description" style="margin:0 0 .6em 1.7em">Mind this one: with it on, a customer whose provider has version 0.2 gets your order updates only after turning them on there. Leave it off and updates keep arriving as they do today.</p>';
+        echo '<p class="description" style="margin:0 0 .6em 1.7em">Mind this one: with it on, a customer whose provider has version 0.2 is notified of your order updates only after turning them on there; until then the updates wait in their agent’s inbox without a notice. Leave it off and updates keep arriving as they do today.</p>';
         $box('playbook[ask]', '1', !empty($s['playbook']['ask']), 'Ask for a phone number for the courier of one order (button in the order screen; kept 14 days at most)');
         $box('playbook[offer]', '1', !empty($s['playbook']['offer']), 'When an order is delayed, offer to keep waiting or to cancel (button in the order screen)');
         if (!empty($s['playbook']['offer']) && !ShopPlaybook::offers($s)) {
