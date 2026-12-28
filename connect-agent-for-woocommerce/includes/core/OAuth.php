@@ -18,6 +18,11 @@ final class OAuth
         private readonly string $clientId,
         private readonly string $redirectUri,
         private readonly \Closure $log,
+        /** null, 'requested' or 'required' [proposal 0001]. */
+        private readonly ?string $proofs = null,
+        private readonly ?Grants $grants = null,
+        /** http origins of this machine, for tests. */
+        private readonly array $localOrigins = [],
     ) {
     }
 
@@ -69,13 +74,20 @@ final class OAuth
         $d = $create !== null ? $this->discovery->signUp($create) + ['create' => true] : $this->discovery->discover($typed);
         $secret = Util::random();
         $tx = $d + ['account' => $account, 'state' => Util::random(), 'nonce' => Util::random(), 'verifier' => Util::random()];
-        $tx['scopes'] = array_merge(['openid', 'agent:inbox'], $wantsActions && $d['offersActions'] ? ['agent:act'] : []);
+        // A site that requires proofs asks no actions of a provider that cannot give them [0001, 4].
+        $tx['scopes'] = array_merge(['openid', 'agent:inbox'], $wantsActions && $d['offersActions'] && ($this->proofs !== 'required' || $d['offersProofs']) ? ['agent:act'] : []);
         $this->store->create('signin', Util::sha256($secret), $tx, null, Util::now() + 900);
         $query = ['response_type' => 'code', 'client_id' => $this->clientId, 'redirect_uri' => $this->redirectUri, 'scope' => implode(' ', $tx['scopes'])]
             + ($create !== null ? ['prompt' => 'create'] : ['resource' => $d['inbox'], 'login_hint' => $d['handle']])
             + ['agent_profile_version' => $d['version'], 'state' => $tx['state'], 'nonce' => $tx['nonce'], 'code_challenge' => Util::sha256($tx['verifier']), 'code_challenge_method' => 'S256'];
         $url = $d['endpoints']['authorization'];
         return ['url' => $url . (str_contains($url, '?') ? '&' : '?') . http_build_query($query, '', '&', PHP_QUERY_RFC3986), 'secret' => $secret];
+    }
+
+    /** Did the provider make the connection under the version that was asked for [0013, 4]? An ID token without the claim means 0.1. */
+    public static function sameVersion(array $claims, string $asked): bool
+    {
+        return ($claims['agent_profile_version'] ?? '0.1') === $asked;
     }
 
     /** The ID token of a code exchange, checked in full. @return array{claims: array, keys: array} */
@@ -105,7 +117,7 @@ final class OAuth
         }
         // The version travels through the person's browser. Under 0.2 the provider signs the one it recorded [0013, 4],
         // so that nobody on the way leaves the two sides with different ones. v0.1 has no such claim: without it, 0.1.
-        if (($c['agent_profile_version'] ?? '0.1') !== $tx['version']) {
+        if (!self::sameVersion($c, $tx['version'])) {
             throw new \RuntimeException('the provider made the connection under another version');
         }
         return ['claims' => $c, 'keys' => $keys];
@@ -191,6 +203,15 @@ final class OAuth
             }
             throw new XacError('identity', "The provider's answer does not match " . ($create ? 'the provider you chose' : 'the address you typed') . '. Nothing was connected.', 502, 0, $e);
         }
+        // The key is taken here and nowhere else [0001, 5]. No key, no actions, when the site requires one, when the
+        // provider said it gives one [0001, 4], or when this account had one: a key never just goes away.
+        $approvalKey = $this->proofs && in_array('agent:act', $scopes, true) ? Proof::keyOf($who['claims'], $this->localOrigins) : null;
+        $before = $this->proofs ? ($this->store->get('proofkey', Util::sha256($account))['value']['thumbprint'] ?? null) : null;
+        $noActions = false;
+        if ($this->proofs && !$approvalKey && in_array('agent:act', $scopes, true) && ($this->proofs === 'required' || !empty($tx['offersProofs']) || $before)) {
+            $scopes = array_values(array_diff($scopes, ['agent:act']));
+            $noActions = true;
+        }
         // An address says who somebody is as little as a telephone number does. If this account knew it with another
         // agent behind, the person is told [0013, 6]. Only this account: that others here knew it is their affair.
         $name = Util::sha256($agent['handle']);
@@ -198,7 +219,11 @@ final class OAuth
         $live = $this->connections->ofAccount($account);
         $knew = $this->store->get('address', Util::sha256($account))['value']['agents'][$name] ?? ($live && $live['value']['handle'] === $agent['handle'] ? $live['id'] : null);
         $addressChanged = $knew !== null && $knew !== $agentId;
-        $value = ($addressChanged ? ['addressChanged' => true] : []) + ['iss' => $tx['issuer'], 'endpoints' => $tx['endpoints'], 'refresh' => $t['refresh_token'], 'access' => $t['access_token'], 'sub' => $who['claims']['sub'], 'account' => $account,
+        // The provider's name for this connection, from here and never from a refresh [0003, 4]. One that was used
+        // before names the earlier connection, and a notice about that one must not end this one.
+        $named = $this->grants ? Endings::referenceOf($who['claims']['agent_connection'] ?? null) : null;
+        $ref = $named !== null && ($this->connections->get($agentId)['value']['ref'] ?? null) !== $named && !$this->grants->get(Grants::idOf(['iss' => $tx['issuer'], 'sub' => $who['claims']['sub'], 'ref' => $named])) ? $named : null;
+        $value = ($ref !== null ? ['ref' => $ref] : []) + ($approvalKey ? ['approvalKey' => $approvalKey] : []) + ($noActions ? ['noActions' => 'proof'] : []) + ($addressChanged ? ['addressChanged' => true] : []) + ['iss' => $tx['issuer'], 'endpoints' => $tx['endpoints'], 'refresh' => $t['refresh_token'], 'access' => $t['access_token'], 'sub' => $who['claims']['sub'], 'account' => $account,
             'handle' => $agent['handle'], 'inbox' => $agent['inbox'], 'tenant' => $agent['tenant'], 'scopes' => $scopes, 'pinned' => $who['keys'], 'version' => $tx['version'],
             'grant' => Util::random(12), 'connectedAt' => Util::now(), 'refreshedAt' => Util::now(), 'maintainAt' => Util::now() + self::WEEK];
         try {
@@ -212,6 +237,24 @@ final class OAuth
                 $this->end($other);
             } catch (\Throwable $e) {
                 ($this->log)('replace: ' . $e->getMessage());
+            }
+        }
+        // For the site to know: a key that changed is a risk event [0001, 5]. The mark outlives a disconnection.
+        if ($approvalKey) {
+            try {
+                $mark = Jose::thumbprint($approvalKey['jwk']);
+                $id = Util::sha256($account);
+                if ($before && $before !== $mark) {
+                    $value['keyChanged'] = true;
+                }
+                if (!$this->store->create('proofkey', $id, ['thumbprint' => $mark])) {
+                    $held = $this->store->get('proofkey', $id);
+                    if ($held) {
+                        $this->store->replace('proofkey', $id, $held['version'], ['thumbprint' => $mark]);
+                    }
+                }
+            } catch (\Throwable $e) {
+                ($this->log)('proof key: ' . $e->getMessage());
             }
         }
         try { // which agent this account last saw behind each address: the last 20

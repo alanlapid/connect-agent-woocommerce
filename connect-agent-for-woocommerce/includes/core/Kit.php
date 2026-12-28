@@ -15,6 +15,11 @@ final class Kit
     private readonly Actions $server;
     private readonly \Closure $log;
     private readonly Http $http;
+    public readonly Lent $lent;
+    /** The playbook as it is served, or null. */
+    public readonly ?array $playbook;
+    private readonly ?Endings $endings;
+    private readonly ?Events $events;
     /** The drafts for v0.2 that are on [proposal 0013]. All off: the site is one of v0.1, and announces only that. */
     public readonly array $modules;
     /** @var list<string> */
@@ -39,19 +44,48 @@ final class Kit
         }
         $this->versions = Versions::announced($m['playbook'] !== null, $m['bell']);
         $this->discovery = new Discovery($http, $this->versions);
-        $this->connections = new Connections($o['store']);
-        $this->oauth = new OAuth($o['store'], $this->connections, $this->discovery, $http, $o['key'], $this->clientId, $o['origin'] . '/agent/callback', $this->log);
-        $this->trust = new Trust($o['store'], $this->discovery, $http, $this->connections);
-        $this->server = new Actions($o['store'], $this->connections, $this->trust, $this->clientId, $o['origin'] . '/mcp', $o['actions'] ?? [], $this->log);
-        $this->inbox = new Inbox($o['store'], $this->connections, $this->oauth, $http);
+        $store = $o['store'];
+        $grants = $m['notices'] ? new Grants($store) : null;
+        $this->connections = new Connections($store, $grants ? static function (array $ended) use ($grants): void {
+            $grants->end($ended);
+        } : null);
+        $this->oauth = new OAuth($store, $this->connections, $this->discovery, $http, $o['key'], $this->clientId, $o['origin'] . '/agent/callback', $this->log, $m['proofs'], $grants, array_values($o['local']['origins'] ?? []));
+        $this->trust = new Trust($store, $this->discovery, $http, $this->connections);
+        $this->server = new Actions($store, $this->connections, $this->trust, $this->clientId, $o['origin'] . '/mcp', $o['actions'] ?? [], $this->log, $m['proofs'], $m['receipts'], $o['key'], $grants);
+        $this->playbook = $m['playbook'] !== null ? ['playbook_version' => Playbook::VERSION, 'client_id' => $this->clientId] + $m['playbook'] : null;
+        if ($this->playbook !== null) {
+            $problem = Playbook::problem($this->playbook, $this->clientId);
+            foreach ($problem ? [] : Playbook::known($this->playbook) as $e) {
+                foreach ($e['tools'] ?? [] as $tool) {
+                    $problem ??= isset($o['actions'][$tool]) ? null : "$tool is not one of the actions of this site";
+                }
+            }
+            if ($problem) {
+                throw new \InvalidArgumentException("playbook: $problem");
+            }
+        }
+        $this->lent = new Lent($store, $this->connections);
+        $this->inbox = new Inbox($store, $this->connections, $this->oauth, $http, $this->trust, $this->playbook, $this->lent, $this->server->problemOf(...), $this->clientId, $m['messageProofs'] ? $o['key'] : null);
+        $this->endings = $grants ? new Endings($store, $this->connections, $grants, $this->clientId, $o['key'], isset($o['ended']) ? \Closure::fromCallable($o['ended']) : null, $this->log) : null;
+        $this->events = $m['bell'] || $this->endings ? new Events($store, $this->connections, $this->trust, $this->clientId, $m['bell'], $this->endings) : null;
     }
+
+    public const PLAYBOOK_PATH = '/.well-known/agent-client/playbook.json';
+    public const EVENTS_PATH = '/agent/events';
 
     public function metadata(): array
     {
         $origin = $this->o['origin'];
+        $m = $this->modules;
+        // A site of v0.1 has only the members of v0.1. Each draft adds its own, and only while it is on.
         return ['client_id' => $this->clientId, 'client_name' => $this->o['name'], 'redirect_uris' => ["$origin/agent/callback"], 'grant_types' => ['authorization_code', 'refresh_token'], 'response_types' => ['code'],
             'token_endpoint_auth_methods_supported' => ['private_key_jwt'], 'id_token_signed_response_alg' => 'ES256', 'jwks_uri' => "$origin/agent/jwks.json"]
-            + (!empty($this->o['actions']) ? ['agent_actions_mcp_url' => "$origin/mcp"] : []);
+            + (!empty($this->o['actions']) ? ['agent_actions_mcp_url' => "$origin/mcp"] : [])
+            + ($this->playbook ? ['agent_playbook_url' => $origin . self::PLAYBOOK_PATH] : [])
+            + ($m['proofs'] ? ['agent_approval_proof' => $m['proofs']] : [])
+            + ($m['receipts'] ? ['agent_execution_receipts' => [Receipt::TYPE]] : [])
+            + ($m['messageProofs'] === 'promise' ? ['agent_message_proofs' => [Inbox::MESSAGE_1]] : [])
+            + ($this->events ? ['agent_events_url' => $origin . self::EVENTS_PATH, 'agent_events_accepted' => $this->events->accepted()] : []);
     }
 
     /** At most 3 look-ups at a time on the whole site, so that slow hosts cannot take every PHP worker. */
@@ -120,6 +154,7 @@ final class Kit
     public function tick(int $limit = 100): void
     {
         $this->lookAtProviders();
+        $this->lent->tick($limit, fn (array $c) => $this->oauth->refresh($c), $this->log);
         foreach ($this->o['store']->due('connection', Util::now(), $limit) as ['id' => $id, 'value' => $value]) {
             try {
                 if (($this->connections->ofAccount($value['account'])['id'] ?? null) !== $id) {
@@ -139,7 +174,22 @@ final class Kit
 
     public function handles(string $path): bool
     {
-        return in_array($path, ['/.well-known/agent-client/client.json', '/agent/jwks.json', '/agent/connect', '/agent/callback', '/agent/disconnect', '/mcp'], true) && ($path !== '/mcp' || !empty($this->o['actions']));
+        if ($path === '/mcp') {
+            return !empty($this->o['actions']);
+        }
+        if ($path === self::PLAYBOOK_PATH) {
+            return $this->playbook !== null;
+        }
+        if ($path === self::EVENTS_PATH) {
+            return $this->events !== null;
+        }
+        return in_array($path, ['/.well-known/agent-client/client.json', '/agent/jwks.json', '/agent/connect', '/agent/callback', '/agent/disconnect'], true);
+    }
+
+    /** The addresses that take a body, and how much of it. */
+    public static function bodyLimit(string $path): int
+    {
+        return match ($path) { '/mcp' => 65536, self::EVENTS_PATH => 16384, default => 0 };
     }
 
     private static function send(int $status, string $body, array $headers = []): void
@@ -265,6 +315,51 @@ final class Kit
                     }
                     self::send(303, '', ['location' => $this->o['after'] ?? '/']);
                     return;
+                // For everybody alike: a playbook says what the site may start with any agent [0007, 4].
+                case 'GET ' . self::PLAYBOOK_PATH:
+                    self::json(200, $this->playbook);
+                    return;
+                // The one address for what a provider tells this site [0009, 3]. The answer to what is not accepted is
+                // one for every reason: anything else would tell a stranger which connections exist.
+                case 'POST ' . self::EVENTS_PATH:
+                    if (strlen($body) > self::bodyLimit($path)) {
+                        self::json(400, ['err' => 'invalid_request']);
+                        return;
+                    }
+                    try {
+                        $event = $this->events->authenticate($headers['content-type'] ?? null, $body);
+                        // The end of a connection is answered after it, with what stopped: a 202 would say only that the notice arrived [0003, 6].
+                        $ack = isset($event['notice']) ? $this->endings->answer($event) : null;
+                    } catch (\Throwable $e) { // something here is out of reach: the event is not at fault, and the provider may come again [2.3]
+                        ($this->log)('events: ' . $e->getMessage());
+                        self::json(503, ['error' => 'temporarily_unavailable'], ['retry-after' => (string) ($e instanceof XacError && $e->retryAfter ? $e->retryAfter : 10)]);
+                        return;
+                    }
+                    if (!$event) {
+                        self::json(400, ['err' => 'invalid_request']);
+                        return;
+                    }
+                    if ($ack !== null) {
+                        self::send(200, $ack, ['content-type' => 'application/' . Endings::ACK]);
+                        return;
+                    }
+                    // Answered before the look: the provider does not wait for this site's code, and a failure there is not its.
+                    self::send(202, '', ['content-length' => '0']);
+                    if (function_exists('fastcgi_finish_request')) {
+                        fastcgi_finish_request();
+                    } else {
+                        flush();
+                    }
+                    ignore_user_abort(true);
+                    try {
+                        $news = $this->inbox->rung($event['held'], $event['task']);
+                        if ($news && isset($this->o['updated'])) {
+                            ($this->o['updated'])($news);
+                        }
+                    } catch (\Throwable $e) {
+                        ($this->log)('events: ' . $e->getMessage());
+                    }
+                    return;
                 case 'POST /mcp':
                     if (strlen($body) > 65536) {
                         self::json(413, ['error' => 'too_large']);
@@ -275,7 +370,7 @@ final class Kit
                     self::json($a['status'], $a['body'], $a['headers']);
                     return;
                 default:
-                    self::send(405, '', ['allow' => in_array($path, ['/mcp', '/agent/disconnect'], true) ? 'POST' : 'GET']);
+                    self::send(405, '', ['allow' => in_array($path, ['/mcp', '/agent/disconnect', self::EVENTS_PATH], true) ? 'POST' : 'GET']);
             }
         } catch (\Throwable $e) {
             $known = $e instanceof XacError;

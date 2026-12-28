@@ -3,7 +3,7 @@ defined('WP_UNINSTALL_PLUGIN') || exit;
 global $wpdb;
 // End every connection at its provider before the keys to do so are gone.
 if (class_exists('WooCommerce')) {
-    foreach (['Support', 'Versions', 'Jose', 'Http', 'Discovery', 'Connections', 'OAuth', 'Trust', 'Schema', 'Inbox', 'Actions', 'Kit'] as $file) {
+    foreach (['Support', 'Versions', 'Jose', 'IJson', 'Http', 'Discovery', 'Connections', 'Revocation', 'Proof', 'Receipt', 'OAuth', 'Trust', 'Schema', 'Playbook', 'Lent', 'Inbox', 'Actions', 'Events', 'Kit'] as $file) {
         require_once __DIR__ . "/includes/core/$file.php";
     }
     foreach (['DbStore', 'Actions', 'Plugin', 'Account'] as $file) {

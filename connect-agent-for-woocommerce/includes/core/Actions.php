@@ -24,7 +24,51 @@ final class Actions
         private readonly string $url,
         private readonly array $actions,
         private readonly \Closure $log,
+        /** null, 'requested' or 'required': the owner's passkey signs each call [proposal 0001]. */
+        private readonly ?string $proofs = null,
+        /** Does the site sign what it ran, when asked [proposal 0004]? */
+        private readonly bool $receipts = false,
+        /** The site's signing key, for receipts. */
+        private readonly ?array $key = null,
+        private readonly ?Grants $grants = null,
     ) {
+    }
+
+    /** The definition of one action exactly as it is served, read back from JSON: what a proof is compared with [0001, 7]. */
+    private function served(string $name): ?\stdClass
+    {
+        foreach ($this->tools() as $t) {
+            if ($t['name'] === $name) {
+                return json_decode(Util::json($t), false, 64, JSON_THROW_ON_ERROR);
+            }
+        }
+        return null;
+    }
+
+    /** What is wrong with a call of an action of this site, or null. The provider checks the same. */
+    public function problemOf(string $name, array $args): ?string
+    {
+        $action = $this->actions[$name] ?? null;
+        if (!$action) {
+            return 'There is no such action';
+        }
+        try {
+            $json = Util::json((object) $args);
+            $sent = json_decode($json, false, 17, JSON_THROW_ON_ERROR);
+        } catch (\Throwable) {
+            return 'arguments: only plain JSON values, at most 16 levels';
+        }
+        return strlen($json) > 8192 ? 'arguments: too large' : Schema::problem($action['inputSchema'], $sent);
+    }
+
+    /** Does this connection still stand, as the same grant? Read again, because an action can take long. */
+    private function standing(array $held): bool
+    {
+        $c = $this->connections->ofAccount($held['value']['account']);
+        if (!$c || $c['id'] !== $held['id'] || $c['value']['grant'] !== $held['value']['grant'] || Connections::suspended($c['value'])) {
+            return false;
+        }
+        return !($this->grants && isset($c['value']['ref']) && isset($this->grants->get(Grants::idOf($c['value']))['ended']));
     }
 
     private function tools(): array
@@ -102,22 +146,109 @@ final class Actions
         return is_array($v) ? '[' . implode(',', array_map(self::stable(...), $v)) . ']' : Util::json($v);
     }
 
-    private function perform(array $held, string $approvalId, string $name, mixed $args): array
+    /**
+     * Runs one action. $fate: what became of it, 'done', 'not_done', 'waiting' or 'unknown'. $asked: what a receipt says
+     * about the request, or null if none was asked for [0004]. $proof: the owner's half, if it was checked [0001].
+     */
+    private function perform(array $held, array $claims, string $name, mixed $args, ?array $asked, ?array $proof, string &$fate): array
     {
+        $fate = 'not_done';
         $action = $this->actions[$name] ?? null;
         if (!$action) {
             return self::say('There is no such action.', true);
         }
+        $given = (array) $args;
+        $nothing = static fn () => ['status' => 'not_done', 'arguments' => $given, 'recipients' => []];
         $problem = strlen(Util::json($args)) > 8192 ? 'arguments: too large' : Schema::problem($action['inputSchema'], $args);
         if ($problem) {
-            return self::say("The action was not run. $problem.", true);
+            return $this->sealed(self::say("The action was not run. $problem.", true), $name, $claims, $asked, $nothing);
+        }
+        $facts = [];
+        $stopped = false;
+        $context = ['account' => $held['value']['account'], 'handle' => $held['value']['handle'], 'approvalId' => $claims['approval_id'], 'approval' => $proof ? 'webauthn-1' : 'provider_statement',
+            // What took effect, as the code that did it says [0004, 4]. Without it there is no receipt.
+            'ran' => static function (array $what) use (&$facts): void {
+                $facts[] = $what;
+            },
+            // Ask at the last moment before the effect. After false nothing may take effect, and the answer says that nothing was done [0003, 6].
+            'stillConnected' => function () use ($held, &$stopped): bool {
+                $stopped = !$this->standing($held);
+                return !$stopped;
+            }] + ($proof ? ['evidence' => $proof] : []);
+        try {
+            $said = ($action['run'])($given, $context);
+            if ($stopped && !$facts) {
+                return $this->sealed(Endings::STOPPED, $name, $claims, $asked, $nothing);
+            }
+            $states = array_unique(array_map(static fn ($f) => $f['status'] ?? 'done', $facts));
+            $fate = count($states) !== 1 ? 'done' : match ($states[0]) { 'awaiting_confirmation' => 'waiting', 'unknown' => 'unknown', default => 'done' };
+            return $this->sealed(self::say(mb_substr(is_string($said) ? $said : 'Done.', 0, 20000)), $name, $claims, $asked, $facts ? static function () use ($facts): array {
+                if (count($facts) > 1) {
+                    throw new \RuntimeException('ran(): call it once, with every recipient');
+                }
+                return $facts[0] + ['status' => 'done'];
+            } : null);
+        } catch (ActionRefused $e) {
+            if ($stopped && !$facts) {
+                return $this->sealed(Endings::STOPPED, $name, $claims, $asked, $nothing);
+            }
+            $why = self::say(mb_substr($e->getMessage(), 0, 20000), true);
+            if ($facts) { // it said both: "refused" and "this took effect" cannot both be signed, so nothing is
+                $fate = 'unknown';
+                ($this->log)("receipt of $name: ran() was called and the action was then refused");
+                return $why;
+            }
+            return $this->sealed($why, $name, $claims, $asked, $nothing);
+        }
+    }
+
+    /** The answer with the site's signed receipt, if one was asked for and the fact can be signed. Never changes the outcome [0004, 5]. */
+    private function sealed(array $result, string $name, array $claims, ?array $asked, ?callable $what): array
+    {
+        if (!$asked || !$what || !$this->key) {
+            return $result;
         }
         try {
-            $said = ($action['run'])((array) $args, ['account' => $held['value']['account'], 'handle' => $held['value']['handle'], 'approvalId' => $approvalId]);
-            return self::say(mb_substr(is_string($said) ? $said : 'Done.', 0, 20000));
-        } catch (ActionRefused $e) {
-            return self::say(mb_substr($e->getMessage(), 0, 20000), true);
+            $signed = Receipt::claims($what(), $name, !empty($result['isError']), Util::now());
+            $jws = Jose::sign($this->key, 'agent-receipt+jwt', ['iss' => $this->clientId, 'aud' => $claims['iss'], 'sub' => $claims['sub'], 'iat' => Util::now(), 'jti' => Util::uuid(), 'approval_id' => $claims['approval_id'],
+                'asked' => $asked['request'], 'approved' => $asked['approved']] + $signed);
+            if (strlen($jws) > 65536) {
+                throw new \RuntimeException('the receipt is larger than 64 KB');
+            }
+            return $result + ['_meta' => [Receipt::META => $jws]];
+        } catch (\Throwable $e) {
+            ($this->log)("receipt of $name: " . $e->getMessage());
+            return $result;
         }
+    }
+
+    /**
+     * Writes the outcome, unless there is one. Answers the outcome that counts. An action of a connection that can be
+     * asked about [0003] is kept for longer.
+     */
+    private function settle(string $key, array $result, string $effect): ?array
+    {
+        for ($n = 0; $n < 20; $n++) {
+            $r = $this->store->get('approval', $key);
+            if (!$r) {
+                return null;
+            }
+            if (isset($r['value']['result'])) {
+                return $r['value']['result'];
+            }
+            $gid = $r['value']['gid'] ?? null;
+            if ($this->store->replace('approval', $key, $r['version'], $r['value'] + ['result' => $result, 'effect' => $effect], null, Util::now() + ($gid ? Grants::KEEP : 25 * 3600))) {
+                if ($gid && $this->grants) {
+                    try {
+                        $this->grants->leave($gid, $key); // the end of the connection reads the record itself
+                    } catch (\Throwable $e) {
+                        ($this->log)('settle: ' . $e->getMessage());
+                    }
+                }
+                return $result;
+            }
+        }
+        throw new \RuntimeException('the record of an action is changing too often');
     }
 
     /** One POST. $headers: lower case names. $body: the exact bytes. @return array{status: int, body: ?array, headers: array} */
@@ -165,21 +296,53 @@ final class Actions
         if (!is_string($name)) {
             return $refuse(400, -32602, 'No tool name');
         }
+        // Without a request there is no receipt [0004, 3]: a stored one is left out for a repeat that does not ask.
+        $wanted = $this->receipts && ($meta[Receipt::REQUEST] ?? null) === Receipt::TYPE;
+        $outcome = static function (array $r) use ($wanted, $reply): array {
+            if (!$wanted && isset($r['_meta'])) {
+                unset($r['_meta'][Receipt::META]);
+                if (!$r['_meta']) {
+                    unset($r['_meta']);
+                }
+            }
+            return $reply($r);
+        };
+        // Before anything runs or is answered from the record [0001, 7]. No fallback to the call token alone.
+        $proof = null;
+        $evidence = ['evidence' => 'provider_statement'];
+        if ($this->proofs && ($this->proofs === 'required' || isset($held['value']['approvalKey']))) {
+            try {
+                $key = $held['value']['approvalKey'] ?? null;
+                $statement = Proof::verify($key, $held['value']['iss'], $this->clientId, $held['value']['sub'], $claims['approval_id'], $params, $this->served($name));
+                $proof = ['proof' => json_decode(Util::json($params->_meta->{Proof::META}), true), 'key' => $key];
+                $evidence = ['evidence' => 'webauthn-1', 'statement_sha256' => $statement, 'key_sha256' => Jose::thumbprint($key['jwk'])];
+            } catch (\Throwable $e) {
+                ($this->log)("approval proof of $name: " . $e->getMessage());
+                return $refuse(403, 40301, "The owner's approval could not be checked", ['reason' => 'approval_proof']);
+            }
+        }
         // One execution for each (iss, sub, approval_id): whoever creates the record runs the action [8.3].
         $key = Util::sha256(Util::json([$claims['iss'], $claims['sub'], $claims['approval_id']]));
         $what = Util::sha256(self::stable([$name, $args]));
-        if (!$this->store->create('approval', $key, ['what' => $what, 'name' => $name, 'account' => $held['value']['account'], 'since' => Util::now()], Util::now() + 600)) {
+        // The end of a connection and the start of an action are decided in one record [0003, 6].
+        $gid = $this->grants && isset($held['value']['ref']) ? Grants::idOf($held['value']) : null;
+        if ($gid && !$this->store->get('approval', $key) && !$this->grants->enter($held['value'], $key, $claims['approval_id'])) {
+            return ['status' => 401, 'body' => null, 'headers' => ['www-authenticate' => 'Bearer error="invalid_token"']];
+        }
+        if (!$this->store->create('approval', $key, ['what' => $what, 'name' => $name, 'account' => $held['value']['account'], 'since' => Util::now(), 'grant' => $held['value']['grant']] + ($gid ? ['gid' => $gid] : []), Util::now() + 600)) {
             $before = $this->store->get('approval', $key)['value'] ?? null;
+            if ($before && $before['what'] === null) {
+                return $outcome($before['result']); // the connection ended before this call arrived
+            }
             if ($before && $before['what'] !== $what) {
                 return $refuse(409, 40901, 'This approval_id was used for another call', ['reason' => 'approval_conflict']);
             }
-            return isset($before['result']) ? $reply($before['result']) : $refuse(409, 40902, 'The first request is still running', ['reason' => 'approval_in_progress']);
+            return isset($before['result']) ? $outcome($before['result']) : $refuse(409, 40902, 'The first request is still running', ['reason' => 'approval_in_progress']);
         }
         try {
-            $result = $this->perform($held, $claims['approval_id'], $name, $args);
-            $r = $this->store->get('approval', $key);
-            $this->store->replace('approval', $key, $r['version'], $r['value'] + ['result' => $result], null, Util::now() + 25 * 3600);
-            return $reply($result);
+            $fate = 'not_done';
+            $result = $this->perform($held, $claims, $name, $args, $wanted ? ['request' => ['body_sha256' => $claims['body_sha256']], 'approved' => $evidence] : null, $proof, $fate);
+            return $outcome($this->settle($key, $result, $fate) ?? $result);
         } catch (\Throwable $e) {
             // It may have taken effect or not. The record stays in progress, so nothing runs it again.
             ($this->log)("action $name: " . $e->getMessage());

@@ -178,7 +178,7 @@ final class Plugin
         // wp_magic_quotes() added slashes to $_SERVER and $_POST
         $uri = isset($_SERVER['REQUEST_URI']) ? (string) wp_unslash($_SERVER['REQUEST_URI']) : '';
         $path = explode('?', $uri, 2)[0];
-        if (!in_array($path, ['/.well-known/agent-client/client.json', '/agent/jwks.json', '/agent/connect', '/agent/callback', '/agent/disconnect', '/mcp'], true)) {
+        if ($path !== '/mcp' && !str_starts_with($path, '/agent/') && !str_starts_with($path, '/.well-known/agent-client/')) {
             return;
         }
         $kit = self::kit();
@@ -202,7 +202,8 @@ final class Plugin
             $headers['authorization'] = wp_unslash($_SERVER['REDIRECT_HTTP_AUTHORIZATION']);
         }
         $method = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET'));
-        $body = $method === 'POST' && $path === '/mcp' ? (string) file_get_contents('php://input', false, null, 0, 65537) : '';
+        $limit = Kit::bodyLimit($path);
+        $body = $method === 'POST' && $limit ? (string) file_get_contents('php://input', false, null, 0, $limit + 1) : '';
         $kit->handle($method, $path, (string) (explode('?', $uri, 2)[1] ?? ''), $headers, $body, array_filter(wp_unslash($_POST), 'is_string'));
         exit;
     }

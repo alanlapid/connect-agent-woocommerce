@@ -55,7 +55,10 @@ final class Trust
         } catch (\RuntimeException $e) {
             throw XacError::unavailable("The provider's keys cannot be read at the moment.", 10, $e);
         }
-        $c = ['at' => $at, 'keys' => $keys, 'endorsements' => array_slice(array_values(array_filter((array) ($meta['agent_key_endorsements'] ?? []), 'is_string')), 0, 100)];
+        $c = ['at' => $at, 'keys' => $keys, 'endorsements' => array_slice(array_values(array_filter((array) ($meta['agent_key_endorsements'] ?? []), 'is_string')), 0, 100),
+            // What the provider says it reads of a playbook [proposal 0007, 5], and whether it rings [0009] and checks message proofs [0011].
+            'playbook' => is_array($meta['agent_playbook_versions_supported'] ?? null) && in_array(Playbook::VERSION, $meta['agent_playbook_versions_supported'], true),
+            'single' => ($meta['agent_playbook_single_option_supported'] ?? null) === true];
         $held = $this->store->get('keys', $id);
         $held ? $this->store->replace('keys', $id, $held['version'], $c, null, $at + self::HOUR) : $this->store->create('keys', $id, $c, null, $at + self::HOUR);
         return $c;
@@ -115,6 +118,18 @@ final class Trust
             }
         }
         return array_values(array_filter($c['keys'], static fn ($k) => isset($known[Jose::thumbprint($k)])));
+    }
+
+    /** Does this provider read the moves of a playbook [0007]? From its metadata, at most 1 hour old. */
+    public function takesMoves(string $iss): bool
+    {
+        return !empty($this->published($iss)['playbook']);
+    }
+
+    /** Does it take a proposal with one option [0007, 5]? One that does not say so refuses it. */
+    public function takesOne(string $iss): bool
+    {
+        return !empty($this->published($iss)['single']);
     }
 
     /** The keys that may verify something of this connection now. They become its pins. */
