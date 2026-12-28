@@ -9,9 +9,8 @@ final class Discovery
     private const OPENID = 'http://openid.net/specs/connect/1.0/issuer';
     private const OWN = 'urn:agent-handle:rel:issuer';
     private const CARD = 'urn:agent-handle:rel:agent-card';
-    private const VERSION = '0.1';
-
-    public function __construct(private readonly Http $http)
+    /** @param list<string> $versions those this site speaks [2.1; proposal 0013] */
+    public function __construct(private readonly Http $http, private readonly array $versions = ['0.1'])
     {
     }
 
@@ -70,9 +69,10 @@ final class Discovery
     }
 
     /** What the metadata must say [4.2], and what a site uses of it. */
-    private static function profile(array $m): array
+    private function profile(array $m): array
     {
-        if (!self::has($m['agent_profile_versions_supported'] ?? null, self::VERSION)) {
+        $version = Versions::highestCommon($m['agent_profile_versions_supported'] ?? null, $this->versions);
+        if ($version === null) {
             throw self::unfit('it speaks no version of xAgentConnect that this site speaks');
         }
         foreach (['authorization_endpoint', 'token_endpoint', 'revocation_endpoint'] as $k) {
@@ -86,7 +86,7 @@ final class Discovery
             || !self::has($m['id_token_signing_alg_values_supported'] ?? null, 'ES256')) {
             throw self::unfit('its metadata lacks something that is required');
         }
-        return ['version' => self::VERSION, 'offersActions' => self::has($m['scopes_supported'], 'agent:act'),
+        return ['version' => $version, 'offersActions' => self::has($m['scopes_supported'], 'agent:act'), 'offersProofs' => self::has($m['agent_approval_proofs_supported'] ?? null, 'webauthn-1'),
             'endpoints' => ['authorization' => $m['authorization_endpoint'], 'token' => $m['token_endpoint'], 'revocation' => $m['revocation_endpoint'], 'jwks' => $m['jwks_uri']]];
     }
 
@@ -101,7 +101,7 @@ final class Discovery
         if (!self::has($m['prompt_values_supported'] ?? null, 'create')) {
             throw self::unfit('it does not offer to create an agent here');
         }
-        return ['issuer' => $issuer] + self::profile($m);
+        return ['issuer' => $issuer] + $this->profile($m);
     }
 
     /** WebFinger follows redirects on the same host only, at most 3 [4.1]. */
@@ -151,7 +151,7 @@ final class Discovery
         } catch (\RuntimeException $e) {
             throw self::unfit('it did not answer as expected', $e);
         }
-        $offer = self::profile($meta);
+        $offer = $this->profile($meta);
         $entry = null;
         foreach (is_array($agent['supportedInterfaces'] ?? null) ? $agent['supportedInterfaces'] : [] as $i) {
             if (is_array($i) && ($i['protocolBinding'] ?? null) === 'JSONRPC' && ($i['protocolVersion'] ?? null) === '1.0') {

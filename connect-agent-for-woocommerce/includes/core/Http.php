@@ -164,6 +164,6 @@ final class Http
             return (int) $v;
         }
         $at = strtotime($v);
-        return $at === false ? 0 : max(0, $at - time());
+        return $at === false ? 0 : max(0, $at - Util::now());
     }
 }

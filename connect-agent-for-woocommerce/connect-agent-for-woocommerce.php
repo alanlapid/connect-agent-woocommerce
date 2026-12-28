@@ -12,7 +12,7 @@
  */
 defined('ABSPATH') || exit;
 
-foreach (['Support', 'Jose', 'Http', 'Discovery', 'Connections', 'OAuth', 'Trust', 'Schema', 'Inbox', 'Actions', 'Kit'] as $file) {
+foreach (['Support', 'Versions', 'Jose', 'Http', 'Discovery', 'Connections', 'OAuth', 'Trust', 'Schema', 'Inbox', 'Actions', 'Kit'] as $file) {
     require_once __DIR__ . "/includes/core/$file.php";
 }
 foreach (['DbStore', 'Actions', 'Plugin', 'Account', 'Notifications', 'Admin'] as $file) {

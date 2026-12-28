@@ -29,7 +29,7 @@ final class OAuth
     /** A new assertion for each request, for one issuer and never for an endpoint [6.1]. */
     private function post(string $url, string $issuer, array $fields): array
     {
-        $iat = time();
+        $iat = Util::now();
         $assertion = Jose::sign($this->key, 'client-authentication+jwt', ['iss' => $this->clientId, 'sub' => $this->clientId, 'aud' => $issuer, 'jti' => Util::uuid(), 'iat' => $iat, 'exp' => $iat + 60]);
         $fields += ['client_id' => $this->clientId, 'client_assertion_type' => 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer', 'client_assertion' => $assertion];
         return $this->http->request($url, 'POST', ['content-type' => 'application/x-www-form-urlencoded', 'accept' => 'application/json'], http_build_query($fields, '', '&'));
@@ -70,7 +70,7 @@ final class OAuth
         $secret = Util::random();
         $tx = $d + ['account' => $account, 'state' => Util::random(), 'nonce' => Util::random(), 'verifier' => Util::random()];
         $tx['scopes'] = array_merge(['openid', 'agent:inbox'], $wantsActions && $d['offersActions'] ? ['agent:act'] : []);
-        $this->store->create('signin', Util::sha256($secret), $tx, null, time() + 900);
+        $this->store->create('signin', Util::sha256($secret), $tx, null, Util::now() + 900);
         $query = ['response_type' => 'code', 'client_id' => $this->clientId, 'redirect_uri' => $this->redirectUri, 'scope' => implode(' ', $tx['scopes'])]
             + ($create !== null ? ['prompt' => 'create'] : ['resource' => $d['inbox'], 'login_hint' => $d['handle']])
             + ['agent_profile_version' => $d['version'], 'state' => $tx['state'], 'nonce' => $tx['nonce'], 'code_challenge' => Util::sha256($tx['verifier']), 'code_challenge_method' => 'S256'];
@@ -90,7 +90,7 @@ final class OAuth
         }
         $c = Jose::decode($idToken)['claims'];
         $aud = (array) ($c['aud'] ?? []);
-        $s = time();
+        $s = Util::now();
         if (($c['iss'] ?? null) !== $tx['issuer'] || $aud !== [$this->clientId] || (isset($c['azp']) && $c['azp'] !== $this->clientId)) {
             throw new \RuntimeException('the ID token is for somebody else');
         }
@@ -102,6 +102,11 @@ final class OAuth
         }
         if (!self::text($c['sub'] ?? null) || strlen($c['sub']) > 255) {
             throw new \RuntimeException('the ID token has no usable sub');
+        }
+        // The version travels through the person's browser. Under 0.2 the provider signs the one it recorded [0013, 4],
+        // so that nobody on the way leaves the two sides with different ones. v0.1 has no such claim: without it, 0.1.
+        if (($c['agent_profile_version'] ?? '0.1') !== $tx['version']) {
+            throw new \RuntimeException('the provider made the connection under another version');
         }
         return ['claims' => $c, 'keys' => $keys];
     }
@@ -186,9 +191,16 @@ final class OAuth
             }
             throw new XacError('identity', "The provider's answer does not match " . ($create ? 'the provider you chose' : 'the address you typed') . '. Nothing was connected.', 502, 0, $e);
         }
-        $value = ['iss' => $tx['issuer'], 'endpoints' => $tx['endpoints'], 'refresh' => $t['refresh_token'], 'access' => $t['access_token'], 'sub' => $who['claims']['sub'], 'account' => $account,
+        // An address says who somebody is as little as a telephone number does. If this account knew it with another
+        // agent behind, the person is told [0013, 6]. Only this account: that others here knew it is their affair.
+        $name = Util::sha256($agent['handle']);
+        $agentId = Connections::id($tx['issuer'], $who['claims']['sub']);
+        $live = $this->connections->ofAccount($account);
+        $knew = $this->store->get('address', Util::sha256($account))['value']['agents'][$name] ?? ($live && $live['value']['handle'] === $agent['handle'] ? $live['id'] : null);
+        $addressChanged = $knew !== null && $knew !== $agentId;
+        $value = ($addressChanged ? ['addressChanged' => true] : []) + ['iss' => $tx['issuer'], 'endpoints' => $tx['endpoints'], 'refresh' => $t['refresh_token'], 'access' => $t['access_token'], 'sub' => $who['claims']['sub'], 'account' => $account,
             'handle' => $agent['handle'], 'inbox' => $agent['inbox'], 'tenant' => $agent['tenant'], 'scopes' => $scopes, 'pinned' => $who['keys'], 'version' => $tx['version'],
-            'grant' => Util::random(12), 'connectedAt' => time(), 'refreshedAt' => time(), 'maintainAt' => time() + self::WEEK];
+            'grant' => Util::random(12), 'connectedAt' => Util::now(), 'refreshedAt' => Util::now(), 'maintainAt' => Util::now() + self::WEEK];
         try {
             $other = $this->connections->link($value);
         } catch (\Throwable $e) {
@@ -202,6 +214,22 @@ final class OAuth
                 ($this->log)('replace: ' . $e->getMessage());
             }
         }
+        try { // which agent this account last saw behind each address: the last 20
+            for ($n = 0, $id = Util::sha256($account); $n < 5; $n++) {
+                $held = $this->store->get('address', $id);
+                $agents = $held['value']['agents'] ?? [];
+                if (($agents[$name] ?? null) === $agentId) {
+                    break;
+                }
+                unset($agents[$name]);
+                $agents = array_slice($agents, -19, null, true) + [$name => $agentId];
+                if ($held ? $this->store->replace('address', $id, $held['version'], ['agents' => $agents]) : $this->store->create('address', $id, ['agents' => $agents])) {
+                    break;
+                }
+            }
+        } catch (\Throwable $e) {
+            ($this->log)('address: ' . $e->getMessage());
+        }
         return $value;
     }
 
@@ -214,7 +242,7 @@ final class OAuth
             return $c && $c['value']['grant'] === $old['grant'] ? $c : null;
         };
         $moved = static fn (?array $c) => !$c || !empty($c['value']['suspended']) || $c['value']['access'] !== $old['access'];
-        for ($n = 0; !$this->store->create('refresh', $id, [], null, time() + 70); $n++) {
+        for ($n = 0; !$this->store->create('refresh', $id, [], null, Util::now() + 70); $n++) {
             if ($n === 40) {
                 throw XacError::unavailable();
             }
@@ -229,13 +257,13 @@ final class OAuth
             if ($moved($c)) {
                 return $c;
             }
-            $began = time();
+            $began = Util::now();
             $r = null;
             $busy = 0;
             for ($n = 0; $n < 3; $n++) {
                 if ($n) {
                     $s = min($busy, 30);
-                    if (time() - $began + $s > 45) {
+                    if (Util::now() - $began + $s > 45) {
                         break;
                     }
                     sleep($s);
@@ -265,8 +293,8 @@ final class OAuth
                     if (is_string($t['scope'] ?? null) && $t['scope'] !== '') {
                         $v['scopes'] = array_values(array_intersect($v['scopes'], explode(' ', $t['scope'])));
                     }
-                    $v['refreshedAt'] = time();
-                    $v['maintainAt'] = time() + self::WEEK;
+                    $v['refreshedAt'] = Util::now();
+                    $v['maintainAt'] = Util::now() + self::WEEK;
                     return $v;
                 });
                 if (!$kept && $new !== null) {

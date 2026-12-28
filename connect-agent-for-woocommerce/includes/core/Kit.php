@@ -15,19 +15,30 @@ final class Kit
     private readonly Actions $server;
     private readonly \Closure $log;
     private readonly Http $http;
+    /** The drafts for v0.2 that are on [proposal 0013]. All off: the site is one of v0.1, and announces only that. */
+    public readonly array $modules;
+    /** @var list<string> */
+    public readonly array $versions;
 
     /**
      * origin: https origin of the site. name. key: Jose::newKey(). store. account: returns the signed-in account id or null.
      * actions: name => [description, inputSchema, run]. providers: [[name, issuer]]. after: path. local: dev only,
      * ['browser' => 'http://localhost:8080', 'origins' => [https origin => http origin]].
      * extra: further check of a connect form, returns bool.
+     * modules: playbook (the document, without client_id), bell, proofs ('requested' or 'required'), receipts, notices,
+     * messageProofs ('sign' or 'promise'). updated, ended: called with the news of a ring and of an ended connection.
      */
     public function __construct(private readonly array $o)
     {
         $this->log = \Closure::fromCallable($o['log'] ?? static fn (string $m) => error_log("[xagentconnect] $m"));
         $this->clientId = $o['origin'] . '/.well-known/agent-client/client.json';
         $http = $this->http = new Http($o['local']['origins'] ?? []);
-        $this->discovery = new Discovery($http);
+        $m = $this->modules = ($o['modules'] ?? []) + ['playbook' => null, 'bell' => false, 'proofs' => null, 'receipts' => false, 'notices' => false, 'messageProofs' => null];
+        if (empty($o['actions'])) { // these three are about actions: without any they are off
+            $m = $this->modules = ['playbook' => null, 'proofs' => null, 'receipts' => false] + $m;
+        }
+        $this->versions = Versions::announced($m['playbook'] !== null, $m['bell']);
+        $this->discovery = new Discovery($http, $this->versions);
         $this->connections = new Connections($o['store']);
         $this->oauth = new OAuth($o['store'], $this->connections, $this->discovery, $http, $o['key'], $this->clientId, $o['origin'] . '/agent/callback', $this->log);
         $this->trust = new Trust($o['store'], $this->discovery, $http, $this->connections);
@@ -47,7 +58,7 @@ final class Kit
     private function slot(): string
     {
         for ($n = 0; $n < 3; $n++) {
-            if ($this->o['store']->create('slot', "s$n", [], null, time() + 40)) {
+            if ($this->o['store']->create('slot', "s$n", [], null, Util::now() + 40)) {
                 return "s$n";
             }
         }
@@ -58,7 +69,7 @@ final class Kit
     private function enter(string $who): array
     {
         $mine = Util::sha256("connect $who");
-        if (!$this->o['store']->create('slot', $mine, [], null, time() + 40)) {
+        if (!$this->o['store']->create('slot', $mine, [], null, Util::now() + 40)) {
             throw new XacError('busy', 'Your last try is still running. Try again in a moment.', 503, 10);
         }
         try {
@@ -109,7 +120,7 @@ final class Kit
     public function tick(int $limit = 100): void
     {
         $this->lookAtProviders();
-        foreach ($this->o['store']->due('connection', time(), $limit) as ['id' => $id, 'value' => $value]) {
+        foreach ($this->o['store']->due('connection', Util::now(), $limit) as ['id' => $id, 'value' => $value]) {
             try {
                 if (($this->connections->ofAccount($value['account'])['id'] ?? null) !== $id) {
                     $this->oauth->end(['id' => $id, 'value' => $value]);
@@ -121,7 +132,7 @@ final class Kit
                 }
             } catch (\Throwable $e) {
                 ($this->log)('tick: ' . $e->getMessage());
-                $this->connections->update($id, $value['grant'], static fn (array $v) => ['maintainAt' => time() + 6 * 3600] + $v);
+                $this->connections->update($id, $value['grant'], static fn (array $v) => ['maintainAt' => Util::now() + 6 * 3600] + $v);
             }
         }
     }
@@ -155,7 +166,7 @@ final class Kit
     private function cookie(string $value, int $seconds): void
     {
         $local = isset($this->o['local']);
-        setcookie($local ? 'xac-signin' : '__Host-xac-signin', $value, ['expires' => $seconds ? time() + $seconds : 1, 'path' => '/', 'secure' => !$local, 'httponly' => true, 'samesite' => 'Lax']);
+        setcookie($local ? 'xac-signin' : '__Host-xac-signin', $value, ['expires' => $seconds ? Util::now() + $seconds : 1, 'path' => '/', 'secure' => !$local, 'httponly' => true, 'samesite' => 'Lax']);
     }
 
     private function signedIn(): string
@@ -178,9 +189,9 @@ final class Kit
     /** At most 5 look-ups a minute for each account: each one makes requests to a host that the person typed. */
     private function allow(string $account): void
     {
-        $minute = intdiv(time(), 60);
+        $minute = intdiv(Util::now(), 60);
         for ($n = 0; $n < 5; $n++) {
-            if ($this->o['store']->create('try', Util::sha256("$account $minute $n"), [], null, time() + 61)) {
+            if ($this->o['store']->create('try', Util::sha256("$account $minute $n"), [], null, Util::now() + 61)) {
                 return;
             }
         }

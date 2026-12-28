@@ -20,7 +20,7 @@ final class Connections
     /** Suspended, or without any sign of life from the provider for 30 days [8.3]. */
     public static function suspended(array $v): ?string
     {
-        return $v['suspended'] ?? (time() - $v['refreshedAt'] > 30 * self::DAY ? 'stale' : null);
+        return $v['suspended'] ?? (Util::now() - $v['refreshedAt'] > 30 * self::DAY ? 'stale' : null);
     }
 
     public function get(string $id): ?array
@@ -31,7 +31,7 @@ final class Connections
 
     private function expire(string $kind, string $id, int $version): bool
     {
-        return $this->store->replace($kind, $id, $version, [], null, time() - 1);
+        return $this->store->replace($kind, $id, $version, [], null, Util::now() - 1);
     }
 
     /** @return array|null what was there before */

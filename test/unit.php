@@ -1,7 +1,7 @@
 <?php
 // php test/unit.php /path/to/xagentconnect
 declare(strict_types=1);
-foreach (['Support', 'Jose', 'Http', 'Discovery', 'Schema'] as $f) {
+foreach (['Support', 'Versions', 'Jose', 'Http', 'Discovery', 'Schema'] as $f) {
     require __DIR__ . "/../connect-agent-for-woocommerce/includes/core/$f.php";
 }
 use Xac\{Discovery, Http, Jose, Schema, Util};

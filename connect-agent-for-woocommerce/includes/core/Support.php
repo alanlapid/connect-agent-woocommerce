@@ -35,6 +35,15 @@ interface Store
 
 final class Util
 {
+    /** Only tests set it. */
+    public static ?int $now = null;
+
+    /** The time in seconds. Everything in includes/core asks here, so that a test can say what time it is. */
+    public static function now(): int
+    {
+        return self::$now ?? time();
+    }
+
     public static function b64(string $v): string
     {
         return rtrim(strtr(base64_encode($v), '+/', '-_'), '=');

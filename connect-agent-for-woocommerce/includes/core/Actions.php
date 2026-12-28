@@ -50,7 +50,7 @@ final class Actions
         } catch (\Throwable) {
             return null;
         }
-        $s = time();
+        $s = Util::now();
         $text = static fn ($v) => is_string($v) && $v !== '';
         if (($h['typ'] ?? null) !== 'agent-call+jwt' || ($h['alg'] ?? null) !== 'ES256' || array_key_exists('crit', $h) || !$text($h['kid'] ?? null)
             || !$text($c['iss'] ?? null) || !$text($c['sub'] ?? null) || !$text($c['jti'] ?? null)) {
@@ -168,7 +168,7 @@ final class Actions
         // One execution for each (iss, sub, approval_id): whoever creates the record runs the action [8.3].
         $key = Util::sha256(Util::json([$claims['iss'], $claims['sub'], $claims['approval_id']]));
         $what = Util::sha256(self::stable([$name, $args]));
-        if (!$this->store->create('approval', $key, ['what' => $what, 'name' => $name, 'account' => $held['value']['account'], 'since' => time()], time() + 600)) {
+        if (!$this->store->create('approval', $key, ['what' => $what, 'name' => $name, 'account' => $held['value']['account'], 'since' => Util::now()], Util::now() + 600)) {
             $before = $this->store->get('approval', $key)['value'] ?? null;
             if ($before && $before['what'] !== $what) {
                 return $refuse(409, 40901, 'This approval_id was used for another call', ['reason' => 'approval_conflict']);
@@ -178,7 +178,7 @@ final class Actions
         try {
             $result = $this->perform($held, $claims['approval_id'], $name, $args);
             $r = $this->store->get('approval', $key);
-            $this->store->replace('approval', $key, $r['version'], $r['value'] + ['result' => $result], null, time() + 25 * 3600);
+            $this->store->replace('approval', $key, $r['version'], $r['value'] + ['result' => $result], null, Util::now() + 25 * 3600);
             return $reply($result);
         } catch (\Throwable $e) {
             // It may have taken effect or not. The record stays in progress, so nothing runs it again.

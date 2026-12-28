@@ -18,26 +18,26 @@ final class Trust
     {
         $id = Util::sha256($iss);
         $c = $this->store->get('keys', $id)['value'] ?? null;
-        $age = $c ? time() - $c['at'] : PHP_INT_MAX;
+        $age = $c ? Util::now() - $c['at'] : PHP_INT_MAX;
         if ($age < min($maxAge, self::HOUR)) {
             return $c;
         }
         // No provider is asked more often than every 10 seconds, whatever calls arrive.
-        if (!$this->store->create('asked', $id, [], null, time() + self::COOL)) {
+        if (!$this->store->create('asked', $id, [], null, Util::now() + self::COOL)) {
             if ($age < self::HOUR) {
                 return $c;
             }
             // Somebody else is fetching them right now: two calls may wait for that, briefly. Unsigned ones reach here too.
             foreach ([0, 1] as $place) {
                 $waiting = Util::sha256("$id $place");
-                if (!$this->store->create('waiting', $waiting, [], null, time() + 5)) {
+                if (!$this->store->create('waiting', $waiting, [], null, Util::now() + 5)) {
                     continue;
                 }
                 try {
                     for ($n = 0; $n < 20; $n++) {
                         usleep(150000);
                         $c = $this->store->get('keys', $id)['value'] ?? null;
-                        if ($c && time() - $c['at'] < self::HOUR) {
+                        if ($c && Util::now() - $c['at'] < self::HOUR) {
                             return $c;
                         }
                     }
@@ -49,7 +49,7 @@ final class Trust
             throw XacError::unavailable("The provider's keys cannot be read at the moment.");
         }
         try {
-            $at = time();
+            $at = Util::now();
             $meta = $this->discovery->metadata($iss);
             $keys = Jose::providerKeys($this->http->document($meta['jwks_uri'])['keys'] ?? null);
         } catch (\RuntimeException $e) {
@@ -80,7 +80,7 @@ final class Trust
             return $held['value']['keys'];
         }
         $keys = self::reach($value, $c);
-        $this->store->create('reach', $id, ['keys' => $keys], null, time() + self::HOUR);
+        $this->store->create('reach', $id, ['keys' => $keys], null, Util::now() + self::HOUR);
         return $keys;
     }
 
@@ -129,7 +129,7 @@ final class Trust
         if (!$keys) {
             $c = $this->published($value['iss'], self::COOL);
             $keys = $this->reached($value, $c);
-            if (!$keys && time() - $c['at'] >= self::COOL) {
+            if (!$keys && Util::now() - $c['at'] >= self::COOL) {
                 throw XacError::unavailable("The provider's keys cannot be read at the moment."); // an old copy suspends nobody
             }
         }

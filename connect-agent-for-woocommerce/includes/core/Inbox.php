@@ -45,8 +45,8 @@ final class Inbox
         if ($r['status'] === 401 && $budget !== null) {
             // A page view does not renew tokens: that can take a minute. It asks the maintenance task to, at once.
             // Every five minutes at most: a provider that always answers 401 does not set the task running again and again.
-            if (time() - ($held['value']['askedAt'] ?? 0) > 300) {
-                $this->connections->update($held['id'], $held['value']['grant'], static fn (array $v) => ['maintainAt' => time(), 'askedAt' => time()] + $v);
+            if (Util::now() - ($held['value']['askedAt'] ?? 0) > 300) {
+                $this->connections->update($held['id'], $held['value']['grant'], static fn (array $v) => ['maintainAt' => Util::now(), 'askedAt' => Util::now()] + $v);
             }
             throw XacError::unavailable();
         }
@@ -80,7 +80,7 @@ final class Inbox
     private static function until(array $task): int
     {
         $t = strtotime((string) ($task['metadata']['agent_reply_until'] ?? ''));
-        return $t === false ? time() + 30 * self::DAY : min($t, time() + 31 * self::DAY);
+        return $t === false ? Util::now() + 30 * self::DAY : min($t, Util::now() + 31 * self::DAY);
     }
 
     private static function taskId(array $held, string $id): string
@@ -102,7 +102,7 @@ final class Inbox
             throw new XacError('refused', "The provider's answer cannot be read.", 502);
         }
         $end = self::until($task);
-        $this->store->create('task', self::taskId($held, $task['id']), ['account' => $account, 'done' => false, 'replies' => [], 'every' => 30, 'next' => time() + 30], null, $end + self::DAY);
+        $this->store->create('task', self::taskId($held, $task['id']), ['account' => $account, 'done' => false, 'replies' => [], 'every' => 30, 'next' => Util::now() + 30], null, $end + self::DAY);
         return ['id' => $task['id'], 'messageId' => $messageId, 'until' => $end];
     }
 
@@ -117,12 +117,12 @@ final class Inbox
             throw new XacError('no_such_task', 'There is no such message.', 404);
         }
         $view = static fn (array $v) => ['replies' => $v['replies'], 'done' => $v['done']];
-        if ($v['done'] || time() < $v['next'] || ($budget !== null && $budget <= 0)) {
+        if ($v['done'] || Util::now() < $v['next'] || ($budget !== null && $budget <= 0)) {
             return $view($v);
         }
         // Claimed before asking, so that two pages opened at once ask only once.
-        $claimed = ['next' => time() + 30] + $v;
-        if (!$this->store->replace('task', $key, $kept['version'], $claimed, null, time() + 32 * self::DAY)) {
+        $claimed = ['next' => Util::now() + 30] + $v;
+        if (!$this->store->replace('task', $key, $kept['version'], $claimed, null, Util::now() + 32 * self::DAY)) {
             return $view($claimed);
         }
         $keep = function (array $value, int $until) use ($key): void {
@@ -135,11 +135,11 @@ final class Inbox
             $task = $this->call($held, 'GetTask', ['id' => $id], $budget);
         } catch (XacError $e) {
             if ($e->code_ === 'no_such_task') {
-                $keep(['done' => true] + $claimed, time() + 32 * self::DAY);
+                $keep(['done' => true] + $claimed, Util::now() + 32 * self::DAY);
                 return $view(['done' => true] + $claimed);
             }
             if ($e->retryAfter) {
-                $keep(['next' => time() + max(30, min($e->retryAfter, self::DAY))] + $claimed, time() + 32 * self::DAY);
+                $keep(['next' => Util::now() + max(30, min($e->retryAfter, self::DAY))] + $claimed, Util::now() + 32 * self::DAY);
             }
             throw $e;
         }
@@ -152,7 +152,7 @@ final class Inbox
             $found[] = ['id' => (string) ($a['artifactId'] ?? ''), 'text' => mb_substr(implode("\n", $parts), 0, 20000), 'ai' => ($a['metadata']['agent_ai_generated'] ?? false) === true];
         }
         $every = count($found) !== count($v['replies']) ? 30 : min($v['every'] * 2, 3600);
-        $value = ['replies' => $found, 'done' => ($task['status']['state'] ?? null) === 'TASK_STATE_COMPLETED', 'every' => $every, 'next' => time() + max(30, (int) ($every * random_int(80, 120) / 100))] + $claimed;
+        $value = ['replies' => $found, 'done' => ($task['status']['state'] ?? null) === 'TASK_STATE_COMPLETED', 'every' => $every, 'next' => Util::now() + max(30, (int) ($every * random_int(80, 120) / 100))] + $claimed;
         $keep($value, self::until($task) + self::DAY);
         return $view($value);
     }
