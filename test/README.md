@@ -6,6 +6,9 @@
 | Database store | `wp eval-file test/store-check.php` | the plugin active |
 | Whole path in a browser | `node test/e2e.mjs [pictures]` | see the top of the file |
 | `xac-check` with a real connection | `node test/check.mjs` | see below |
+| The official vectors of the 0.2 drafts | `php test/vectors.php <xagentconnect>` | PHP 8.1 |
+| The 0.2 drafts in a browser, turned on from the admin screen | `node test/e2e-02.mjs [pictures]` | as e2e.mjs, and the admin user |
+| `xac-check` with the 0.2 drafts on | `node test/check-02.mjs` | as check.mjs; the drafts on, the passkey signature as "requested" |
 
 A local shop: WordPress, WooCommerce, pretty permalinks, a customer `ana` / `anapass`, served on 127.0.0.1:8080 by
 `PHP_CLI_SERVER_WORKERS=8 php -S` (one worker deadlocks: the provider calls back while the shop waits). In `wp-config.php`:

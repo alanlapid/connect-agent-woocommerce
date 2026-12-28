@@ -1,7 +1,7 @@
 === Connect Agent for WooCommerce ===
 Requires at least: 6.5
 Requires PHP: 8.1
-Stable tag: 0.1.0
+Stable tag: 0.2.0
 License: GPL-3.0-or-later
 
 Lets your customers connect their own AI agent, from any provider, to their account.
@@ -16,14 +16,37 @@ Preview release. Tried end to end on a test shop with a live provider (twoyoo.co
 
 This is the website side of xAgentConnect v0.1 (https://xagentconnect.com).
 
+= Newer features (version 0.2, optional) =
+
+Version 0.2 of xAgentConnect is a draft that is open for comments. Its parts are all off until you turn them on in WooCommerce > Connect Agent, and each works only with providers that have it. Agents connected before keep working as they did. Tried on a local test shop with the test provider of the specification, not with a live provider.
+
+* A passkey signature for each request, which your shop checks itself.
+* A signed receipt for each request, and a signed answer when a customer disconnects at their provider.
+* Signed messages.
+* Answers without waiting: the provider tells your shop when an agent answered.
+* What your shop may start: order updates as a kind the customer turns on, a question for a delivery phone number (kept 14 days at most, and deleted when the customer disconnects), and a proposal when an order is delayed. The last two are buttons in "Order actions" of an order.
+
+Not included: the published rules, holds and appeals of that draft.
+
 == Installation ==
 
 1. Your shop needs https, at the root of its domain, with pretty permalinks. PHP needs openssl, sodium, curl, intl and mbstring.
 2. Upload the zip in Plugins > Add new, and activate it.
-3. WooCommerce > Connect Agent: choose what agents may ask for.
+3. That is all: customers find Connect Agent in My account. In WooCommerce > Connect Agent you can press "Check my shop" and choose what agents may ask for.
 
 == What leaves your shop ==
 
-To the provider a customer chooses: their messages (order number, status, your notes), and the answers to the requests they approve. Nothing is sent for customers who have not connected an agent.
+To the provider a customer chooses: their messages (order number, status, your notes), and the answers to the requests they approve. Nothing is sent for customers who have not connected an agent. With the newer features on: also the question or proposal you send from an order, and signed receipts and answers about that customer's requests.
+
+What a customer lends you through their agent (a phone number for one delivery) is kept encrypted, shown only on that order, and deleted when its time ends or the customer disconnects.
 
 A full page cache or a firewall must let through /.well-known/agent-client/, /agent/ and /mcp.
+
+== Changelog ==
+
+= 0.2.0 =
+* The optional parts of the draft for xAgentConnect 0.2, all off by default.
+* "Check my shop" on the settings screen, a Settings link in the list of plugins, and a notice after activating.
+
+= 0.1.0 =
+* First preview.
