@@ -6,7 +6,7 @@ if (class_exists('WooCommerce')) {
     foreach (['Support', 'Versions', 'Jose', 'IJson', 'Http', 'Discovery', 'Connections', 'Revocation', 'Proof', 'Receipt', 'OAuth', 'Trust', 'Schema', 'Playbook', 'Lent', 'Inbox', 'Actions', 'Events', 'Kit'] as $file) {
         require_once __DIR__ . "/includes/core/$file.php";
     }
-    foreach (['DbStore', 'Actions', 'Plugin', 'Account'] as $file) {
+    foreach (['DbStore', 'Actions', 'Playbook', 'Plugin', 'Account', 'Notifications', 'Orders'] as $file) {
         require_once __DIR__ . "/includes/wp/$file.php";
     }
     try {
@@ -30,4 +30,7 @@ $wpdb->query("DROP TABLE IF EXISTS {$wpdb->prefix}xac_records"); // phpcs:ignore
 delete_option('xac_wc_key');
 delete_option('xac_wc_settings');
 delete_option('xac_wc_db');
+delete_option('xac_wc_welcome');
+delete_transient('xac_wc_checked');
 delete_metadata('user', 0, '_xac_wc_messages', '', true);
+delete_metadata('user', 0, '_xac_wc_notice', '', true);

@@ -21,6 +21,7 @@ final class Plugin
         }
         Account::endpoint();
         flush_rewrite_rules();
+        update_option('xac_wc_welcome', '1', false);
         if (!wp_next_scheduled('xac_wc_tick')) {
             wp_schedule_event(time() + 60, 'hourly', 'xac_wc_tick');
         }
@@ -40,7 +41,9 @@ final class Plugin
     public static function settings(): array
     {
         $s = get_option('xac_wc_settings');
-        return (is_array($s) ? $s : []) + ['actions' => ShopActions::ALL, 'statuses' => ['on-hold', 'processing', 'completed', 'cancelled', 'refunded'], 'notes' => true, 'providers' => []];
+        // The drafts for version 0.2 are all off until the shop turns them on: without them this is a site of v0.1.
+        return (is_array($s) ? $s : []) + ['actions' => ShopActions::ALL, 'statuses' => ['on-hold', 'processing', 'completed', 'cancelled', 'refunded'], 'notes' => true, 'providers' => [],
+            'proofs' => '', 'receipts' => false, 'notices' => false, 'bell' => false, 'sign' => '', 'playbook' => ['inform' => false, 'ask' => false, 'offer' => false]];
     }
 
     /** The https origin of the shop. On a developer's machine, XAC_WC_LOCAL in wp-config.php stands in for it. */
@@ -103,14 +106,46 @@ final class Plugin
             'key' => self::key(),
             'store' => new DbStore(),
             'account' => static fn (): ?string => get_current_user_id() ? (string) get_current_user_id() : null,
-            'actions' => ShopActions::enabled(self::settings()['actions']),
+            'actions' => ShopActions::enabled(array_merge(self::settings()['actions'], ShopPlaybook::offers(self::settings()) ? ['keep_order'] : [])),
+            'modules' => self::modules(self::settings()),
+            'updated' => [Notifications::class, 'updated'],
+            'ended' => static function (array $news): bool {
+                if (empty($news['reconnected'])) { // what was said to an agent goes with its connection [6.5]
+                    self::forget($news['account']);
+                }
+                return true;
+            },
             'providers' => self::settings()['providers'],
             'after' => (string) (wp_parse_url(wc_get_account_endpoint_url(Account::SLUG), PHP_URL_PATH) ?: '/') . self::query(wc_get_account_endpoint_url(Account::SLUG)),
             'local' => self::local(),
-            'connected' => static fn (array $connection) => self::forget($connection['account']),
+            'connected' => [self::class, 'connected'],
             'disconnected' => static fn (string $account) => self::forget($account),
             'extra' => static fn (array $post): bool => isset($post['_xac']) && (bool) wp_verify_nonce((string) $post['_xac'], 'xac_wc_form'),
         ] );
+    }
+
+    /** The drafts for v0.2 that these settings turn on, as the Kit takes them. */
+    public static function modules(array $s): array
+    {
+        return ['playbook' => ShopPlaybook::document($s), 'bell' => !empty($s['bell']), 'proofs' => in_array($s['proofs'], ['requested', 'required'], true) ? $s['proofs'] : null,
+            'receipts' => !empty($s['receipts']), 'notices' => !empty($s['notices']), 'messageProofs' => in_array($s['sign'], ['sign', 'promise'], true) ? $s['sign'] : null];
+    }
+
+    /** A new connection: what was said to the agent before goes, and the person is told what they should know about this one. */
+    public static function connected(array $c): void
+    {
+        self::forget($c['account']);
+        $notes = array_values(array_filter([!empty($c['addressChanged']) ? 'address' : null, !empty($c['keyChanged']) ? 'key' : null, ($c['noActions'] ?? null) === 'proof' ? 'proof' : null]));
+        if ($notes) {
+            update_user_meta((int) $c['account'], '_xac_wc_notice', $notes);
+        }
+        // A changed key is a risk event: the holder hears of it by a channel that the provider does not control [0001, 5].
+        $user = !empty($c['keyChanged']) ? get_userdata((int) $c['account']) : null;
+        if ($user && $user->user_email) {
+            $shop = wp_specialchars_decode(get_bloginfo('name'), ENT_QUOTES);
+            wp_mail($user->user_email, sprintf('%s: your agent was connected again with another passkey', $shop),
+                sprintf("An agent was connected to your account at %s again, and the passkey that approves its requests is not the one from before.\n\nIf you did this, for example from a new device, there is nothing to do.\nIf you did not, open My account > Your agent and press Disconnect:\n%s\n", $shop, wc_get_account_endpoint_url(Account::SLUG)));
+        }
     }
 
     private static function query(string $url): string
@@ -158,12 +193,14 @@ final class Plugin
         });
         Account::hooks();
         Notifications::hooks();
+        Orders::hooks();
     }
 
     /** What was said to an agent goes with its connection [6.5]. */
     public static function forget(string $account): void
     {
         delete_user_meta((int) $account, '_xac_wc_messages');
+        delete_user_meta((int) $account, '_xac_wc_notice');
     }
 
     public static function tick(): void
