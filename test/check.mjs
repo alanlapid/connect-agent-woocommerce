@@ -18,7 +18,7 @@ try {
   await press("Connect Agent"); await page.getByLabel("Your agent’s address").fill("@alan@provider.test"); await press("Continue");
   await page.waitForLoadState("networkidle"); if (!await page.getByRole("button", { name: "Allow with passkey" }).count()) { console.log(page.url(), await page.locator("body").innerText()); }
   await press("Allow with passkey"); await page.getByText("@alan@provider.test").first().waitFor();
-  const r = spawnSync(process.execPath, ["conformance/xac-check.mjs", "site", `${SITE}/.well-known/agent-client/client.json`, "--map", `${SITE}=http://localhost:8080`, "--connection", saved, "--call", "order_status", "--args", JSON.stringify({ order_id: ORDER })], { cwd: XAC, encoding: "utf8" });
+  const r = spawnSync(process.execPath, ["conformance/xac-check.mjs", "site", `${SITE}/.well-known/agent-client/client.json`, "--map", `${SITE}=http://localhost:8080`, "--connection", saved, "--call", "order_status", "--args", JSON.stringify({ order_id: ORDER }), ...(process.env.REPORT ? ["--report", process.env.REPORT] : [])], { cwd: XAC, encoding: "utf8" });
   console.log(r.stdout, r.stderr, "exit", r.status);
   await page.goto(`${SHOP}/my-account/connect-agent/`); await press("Disconnect");
 } finally { await chrome.close(); demo.removeAllListeners("exit"); demo.kill(); rmSync(dir, { recursive: true }); }
