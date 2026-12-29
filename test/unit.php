@@ -18,6 +18,9 @@ function ok(bool $c, string $what): void
     }
 }
 
+// PHP 8.5 deprecates curl_close(), which has done nothing since 8.0.
+ok(!str_contains((string) file_get_contents(__DIR__ . '/../connect-agent-for-woocommerce/includes/core/Http.php'), 'curl_close('), 'no curl_close()');
+
 $vectors = json_decode(file_get_contents(($argv[1] ?? '../xagentconnect') . '/conformance/vectors/handles.json'), true);
 foreach ($vectors['valid'] ?? [] as $v) {
     $input = $v['input'] ?? $v[0];

@@ -140,7 +140,7 @@ final class Http
         $ok = curl_exec($h);
         $status = (int) curl_getinfo($h, CURLINFO_RESPONSE_CODE);
         $error = curl_error($h);
-        curl_close($h);
+        unset($h); // the handle closes itself: closing it by hand does nothing since PHP 8.0, and PHP 8.5 deprecates it
         if ($ok === false) {
             throw new \RuntimeException("request failed: $error");
         }
