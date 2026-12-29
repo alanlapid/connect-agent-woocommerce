@@ -14,6 +14,8 @@ final class Notifications
 {
     private const HOOK = 'xac_wc_send';
     private const GROUP = 'connect-agent';
+    /** Replies to one message that are noted on its order. */
+    private const NOTES = 10;
 
     public static function hooks(): void
     {
@@ -99,20 +101,37 @@ final class Notifications
             if (!$order || $order->get_customer_id() !== $user) {
                 return;
             }
+            // The provider decides how many replies a look shows, and how often they change. A slot for each note,
+            // taken in the store, where two requests cannot take the same one: no more than NOTES for one message.
+            $store = new DbStore();
+            $slot = static fn (string $name): bool => $store->create('noted', Util::sha256(Util::json([$user, $news['id'], $name])), [], null, time() + 35 * DAY_IN_SECONDS);
             $noted = (array) ($m['noted'] ?? []);
             foreach ($news['replies'] as $r) {
                 $mark = hash('sha256', $r['id'] . "\n" . $r['text']);
                 if (in_array($mark, $noted, true)) {
                     continue;
                 }
-                $order->add_order_note(sprintf('Reply from the customer’s agent%s: %s', $r['ai'] ? ' (written by AI)' : '', esc_html(Util::visible(mb_substr($r['text'], 0, 2000)))));
+                $free = false;
+                for ($k = count($noted); $k < self::NOTES && !$free; $k++) {
+                    $free = $slot("note $k");
+                }
+                if (!$free) {
+                    if ($slot('full')) {
+                        $order->add_order_note('The customer’s agent sent more replies to this message. They are not noted here: ask the customer directly.');
+                    }
+                    break;
+                }
+                // add_order_note() takes text as a form sends it, and removes backslashes: slashed, it is kept as written.
+                $order->add_order_note(wp_slash(sprintf('Reply from the customer’s agent%s: %s', $r['ai'] ? ' (written by AI)' : '', esc_html(Util::visible(mb_substr($r['text'], 0, 2000))))));
                 $noted[] = $mark;
             }
-            if (!empty($news['given']) && empty($m['given'])) {
+            if (!empty($news['given']) && empty($m['given']) && $slot('given')) {
                 $order->add_order_note('The customer lent what you asked for through their agent. It shows in the Connect Agent box of this order until its time ends.');
+            }
+            if (!empty($news['given'])) {
                 $list[$n]['given'] = true;
             }
-            $list[$n]['noted'] = array_slice($noted, -20);
+            $list[$n]['noted'] = array_slice($noted, 0, self::NOTES);
             update_user_meta($user, '_xac_wc_messages', $list);
             return;
         }

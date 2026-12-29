@@ -55,9 +55,10 @@ final class ShopActions
         }
     }
 
+    /** For a note: add_order_note() takes text as a form sends it and removes backslashes, so it is slashed to be kept as written. */
     private static function oneLine(string $text): string
     {
-        return esc_html(\Xac\Util::visible(preg_replace('/\s+/u', ' ', $text) ?? ''));
+        return wp_slash(esc_html(\Xac\Util::visible(preg_replace('/\s+/u', ' ', $text) ?? '')));
     }
 
     public static function enabled(array $names): array
