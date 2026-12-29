@@ -126,7 +126,7 @@ foreach ($v['cases'] as $c) {
         $record = static function (string $approval, string $effect) use ($store, $keyOf, $value, $grants): void {
             $base = ['what' => 'w', 'name' => 'x', 'account' => $value['account'], 'since' => Util::now(), 'grant' => $value['grant'], 'gid' => Grants::idOf($value)];
             $done = ['result' => ['content' => []]];
-            if ($effect !== 'no_record') {
+            if (!in_array($effect, ['no_record', 'no_record_any_more'], true)) {
                 $grants->enter($value, $keyOf($approval), $approval);
                 $store->create('approval', $keyOf($approval), $base + match ($effect) { 'taken' => $done + ['effect' => 'done'], 'prevented' => $done + ['effect' => 'not_done'], 'waiting_for_confirmation' => $done + ['effect' => 'waiting'], 'unknown' => $done + ['effect' => 'unknown'], 'running' => [] });
                 if ($effect !== 'running') {
@@ -141,7 +141,8 @@ foreach ($v['cases'] as $c) {
             $record('another-one', 'running');
         }
         $endings = new Endings($store, $connections, $grants, $clientId, $key, null, static fn (string $m) => null);
-        $ack = Jose::decode($endings->answer(['held' => $live, 'notice' => ['connection' => $value['ref'], 'revocationId' => 'rv', 'approvals' => array_column($in['actions'], 'approval_id'), 'jti' => 'j']]))['claims'];
+        $ack = Jose::decode($endings->answer(['held' => $live, 'notice' => ['connection' => $value['ref'], 'revocationId' => 'rv', 'approvals' => array_column($in['actions'], 'approval_id'), 'jti' => 'j',
+            'revokedAt' => Util::now() - (in_array('no_record_any_more', array_column($in['actions'], 'effect'), true) ? 4 * 86400 : 0)]]))['claims'];
         $check($c['id'], $c['name'], ['status' => $ack['status'], 'actions' => $ack['actions']], $c['expected']);
     } else {
         $skip("0003 {$c['kind']}: a provider answers it");

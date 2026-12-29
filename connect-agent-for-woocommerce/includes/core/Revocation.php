@@ -141,7 +141,8 @@ final class Endings
         if (!is_array($a) || !array_is_list($a) || count($a) > 50 || array_filter($a, static fn ($x) => !is_string($x) || $x === '') || count(array_unique($a)) !== count($a)) {
             return null;
         }
-        return ['connection' => $e['connection'], 'revocationId' => $e['revocation_id'], 'approvals' => $a];
+        // When the provider ended it. Not a whole number: not used, and every action without a record counts as one that never arrived.
+        return ['connection' => $e['connection'], 'revocationId' => $e['revocation_id'], 'approvals' => $a, 'revokedAt' => is_int($e['revoked_at'] ?? null) ? $e['revoked_at'] : null];
     }
 
     /** The connection that this provider made for this person under this name, live or ended, or null. */
@@ -154,11 +155,17 @@ final class Endings
         return $value ? ['id' => $id, 'value' => $value] : null;
     }
 
-    /** What one action comes to. Final, except "received". */
-    private function stop(string $key, string $grant): string
+    /**
+     * What one action comes to. Final, except "received". $gone: the record of this action may have been deleted by now.
+     * Then no record does not mean that it never arrived: the answer is "received", and nothing is stored [0003, 6].
+     */
+    private function stop(string $key, string $grant, bool $gone = false): string
     {
         for ($n = 0; $n < 20; $n++) {
             $held = $this->store->get('approval', $key);
+            if (!$held && $gone) {
+                return 'received';
+            }
             if (!$held) { // a call that is still on its way finds this, and does not run
                 if ($this->store->create('approval', $key, ['what' => null, 'result' => self::STOPPED, 'effect' => 'not_done', 'grant' => $grant], null, Util::now() + Grants::KEEP)) {
                     return 'stopped';
@@ -207,8 +214,12 @@ final class Endings
         $keyOf = static fn (string $a) => Util::sha256(Util::json([$v['iss'], $v['sub'], $a]));
         $asked = array_flip(array_map($keyOf, $notice['approvals']));
         $actions = $others = [];
+        // A notice names actions that may have arrived since 24 hours before the end [0003, 5], and the record of one is
+        // kept for Grants::KEEP after it finished. A notice that comes later than that asks about records that may be gone.
+        $gone = isset($notice['revokedAt']) && Util::now() > $notice['revokedAt'] - 86400 + Grants::KEEP;
         foreach ($notice['approvals'] as $a) {
-            $actions[] = ['approval_id' => $a, 'status' => $this->stop($keyOf($a), $g['grant'])];
+            $key = $keyOf($a);
+            $actions[] = ['approval_id' => $a, 'status' => $this->stop($key, $g['grant'], $gone && !isset($g['open'][$key]))];
         }
         foreach ($g['open'] as $key => $x) {
             if (!isset($asked[$key])) {
