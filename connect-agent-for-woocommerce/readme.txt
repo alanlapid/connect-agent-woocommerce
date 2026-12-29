@@ -1,7 +1,7 @@
 === Connect Agent for WooCommerce ===
 Requires at least: 6.5
 Requires PHP: 8.1
-Stable tag: 0.2.0
+Stable tag: 0.2.1
 License: GPL-3.0-or-later
 
 Lets your customers connect their own AI agent, from any provider, to their account.
@@ -43,6 +43,12 @@ What a customer lends you through their agent (a phone number for one delivery) 
 A full page cache or a firewall must let through /.well-known/agent-client/, /agent/ and /mcp.
 
 == Changelog ==
+
+= 0.2.1 =
+* A phone number that a customer lends now reaches the order when the doorbell is off, or when a ring is lost: after a question the shop looks by itself, a minute after asking and then less and less often, up to once an hour.
+* The setting for the doorbell says what happens with it on and with it off.
+* When a provider says days later that a customer disconnected, the shop no longer answers that a request had not run if its record of that request may be gone by then.
+* No deprecation notice on PHP 8.5.
 
 = 0.2.0 =
 * The optional parts of the draft for xAgentConnect 0.2, all off by default.

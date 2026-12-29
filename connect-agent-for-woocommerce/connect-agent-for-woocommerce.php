@@ -3,7 +3,7 @@
  * Plugin Name: Connect Agent for WooCommerce
  * Plugin URI: https://xagentconnect.com
  * Description: Lets your customers connect their own AI agent, from any provider, to their account. Order updates reach the agent; it can ask for actions, which the customer approves first. xAgentConnect v0.1, and the drafts for 0.2 that you turn on.
- * Version: 0.2.0
+ * Version: 0.2.1
  * Requires at least: 6.5
  * Requires PHP: 8.1
  * Requires Plugins: woocommerce
@@ -19,7 +19,7 @@ foreach (['DbStore', 'Actions', 'Playbook', 'Plugin', 'Account', 'Notifications'
     require_once __DIR__ . "/includes/wp/$file.php";
 }
 define('XAC_WC_FILE', __FILE__);
-define('XAC_WC_VERSION', '0.2.0');
+define('XAC_WC_VERSION', '0.2.1');
 
 register_activation_hook(__FILE__, ['Xac\Wp\Plugin', 'activate']);
 register_deactivation_hook(__FILE__, ['Xac\Wp\Plugin', 'deactivate']);
