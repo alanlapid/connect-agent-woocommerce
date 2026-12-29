@@ -111,6 +111,12 @@ final class Events
         if (!$held || !Versions::allows($held['value'], 'bell') || Connections::suspended($held['value']) || !Jose::verifiedBy($token, $this->trust->keysFor($held, $h['kid']))) {
             return null;
         }
+        // Only the agent that the account shows now makes this site look: one that the account replaced by another
+        // is still on record until the hourly task ends it, and must not ring for its successor. As for a call [8.3].
+        $still = $this->connections->ofAccount($held['value']['account']);
+        if (!$still || $still['id'] !== $held['id'] || $still['value']['grant'] !== $held['value']['grant']) {
+            return null;
+        }
         return $this->spend($c, $held['id']) ? ['held' => $held, 'task' => $task] : null;
     }
 }
