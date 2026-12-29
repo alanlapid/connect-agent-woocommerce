@@ -12,6 +12,11 @@ final class Inbox
     private const CEILING = 3600;
     /** After a ring, one look, and no more than one every 2 seconds [proposal 0009, 5]. */
     private const RING = 2;
+    /** Looks after a ring that run at a time, for one connection and for the whole site; Tasks that wait for one; and how long one request goes on taking them, in seconds. */
+    private const AT_ONCE = 2;
+    private const AT_ONCE_SITE = 3;
+    private const WAITING = 20;
+    private const SHIFT = 20;
     /** Proposal 0007: the move in the metadata of a message, and how a provider says that it read it. */
     private const MOVE = 'agent_move';
     private const STATE = 'agent_move_state';
@@ -375,6 +380,99 @@ final class Inbox
                 usleep((int) ($found['early'] * 1000000) + 1000);
             } elseif (empty($found['lost'])) {
                 return null;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The provider rang: looks now, and calls $tell with the news of each look, as rung() answers it. The provider
+     * decides how often it rings and how long its answer to a look takes, and a customer can be their own provider. So
+     * that no provider holds the site's workers, at most 2 looks run at a time for one connection and 3 for the whole
+     * site. A ring that finds them all taken leaves its Task in a list of at most 20, and whoever is looking takes it
+     * from there; one that does not fit is left to the next ring or the next look of a page.
+     */
+    public function ring(array $held, string $id, callable $tell): void
+    {
+        $list = Util::sha256('rings ' . $held['id']);
+        $next = $id;
+        for ($round = 0; $next !== null && $round < 3; $round++) {
+            $places = $this->enter($held['id']);
+            if (!$places) {
+                break;
+            }
+            try {
+                $until = Util::now() + self::SHIFT;
+                do {
+                    $news = $this->rung($held, $next);
+                    if ($news) {
+                        $tell($news);
+                    }
+                    $next = Util::now() < $until ? $this->waiting($list) : null;
+                } while ($next !== null);
+            } finally {
+                foreach ($places as $place) {
+                    $this->store->take('looking', $place);
+                }
+            }
+            $next = $this->waiting($list); // one that came between the last look at the list and leaving the place
+        }
+        if ($next !== null) {
+            $this->wait($list, $next);
+        }
+    }
+
+    /** A place among the looks that follow a ring: one of this connection's, and one of the site's. null: all are taken. */
+    private function enter(string $connection): ?array
+    {
+        $take = function (string $name, int $most): ?string {
+            for ($n = 0; $n < $most; $n++) {
+                $place = Util::sha256("$name $n");
+                if ($this->store->create('looking', $place, [], null, Util::now() + 90)) {
+                    return $place;
+                }
+            }
+            return null;
+        };
+        $mine = $take("of $connection", self::AT_ONCE);
+        if ($mine === null) {
+            return null;
+        }
+        $shared = $take('site', self::AT_ONCE_SITE);
+        if ($shared === null) {
+            $this->store->take('looking', $mine);
+            return null;
+        }
+        return [$mine, $shared];
+    }
+
+    private function wait(string $list, string $id): void
+    {
+        for ($n = 0; $n < 10; $n++) {
+            $held = $this->store->get('queued', $list);
+            $ids = $held['value']['ids'] ?? [];
+            if (in_array($id, $ids, true) || count($ids) >= self::WAITING) {
+                return;
+            }
+            $ids[] = $id;
+            if ($held ? $this->store->replace('queued', $list, $held['version'], ['ids' => $ids], null, Util::now() + self::CEILING) : $this->store->create('queued', $list, ['ids' => $ids], null, Util::now() + self::CEILING)) {
+                return;
+            }
+        }
+    }
+
+    /** Takes the next Task off the list of those whose ring found no place, or null. */
+    private function waiting(string $list): ?string
+    {
+        for ($n = 0; $n < 10; $n++) {
+            $held = $this->store->get('queued', $list);
+            $ids = $held['value']['ids'] ?? [];
+            if (!$ids) {
+                return null;
+            }
+            $id = array_shift($ids);
+            if ($this->store->replace('queued', $list, $held['version'], ['ids' => $ids], null, $ids ? Util::now() + self::CEILING : Util::now() - 1)) {
+                return is_string($id) ? $id : null;
             }
         }
         return null;

@@ -352,10 +352,11 @@ final class Kit
                     }
                     ignore_user_abort(true);
                     try {
-                        $news = $this->inbox->rung($event['held'], $event['task']);
-                        if ($news && isset($this->o['updated'])) {
-                            ($this->o['updated'])($news);
-                        }
+                        $this->inbox->ring($event['held'], $event['task'], function (array $news): void {
+                            if (isset($this->o['updated'])) {
+                                ($this->o['updated'])($news);
+                            }
+                        });
                     } catch (\Throwable $e) {
                         ($this->log)('events: ' . $e->getMessage());
                     }
