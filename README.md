@@ -24,7 +24,8 @@ may ask for in WooCommerce > Connect Agent. Details in [readme.txt](connect-agen
 
 WooCommerce 11.4.1 on MySQL 8.4 with PHP 8.1, against a local test provider. Separately, on a test shop (PHP 8.5, SQLite)
 against a live provider, twoyoo.com. Version 0.2.0 and the drafts: WordPress 7.2, WooCommerce 11.4.1, SQLite, PHP 8.3, against the
-provider starter kit and the demo provider of the specification on the same machine; not against a live provider. See [test/README.md](test/README.md).
+provider starter kit and the demo provider of the specification on the same machine; not against a live provider. The
+same again on MariaDB 10.11 with PHP 8.1, with the upgrade from 0.1.0 and the attacks of `test/security-02.mjs`. See [test/README.md](test/README.md).
 
 ## Licence
 
