@@ -34,3 +34,10 @@ delete_option('xac_wc_welcome');
 delete_transient('xac_wc_checked');
 delete_metadata('user', 0, '_xac_wc_messages', '', true);
 delete_metadata('user', 0, '_xac_wc_notice', '', true);
+// What the plugin kept on orders, where WooCommerce keeps them: as posts, in its own tables, or both.
+foreach (['_xac_wc_writes', '_xac_wc_cancel_asked', '_xac_wc_ops'] as $key) {
+    delete_metadata('post', 0, $key, '', true);
+    if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $wpdb->esc_like("{$wpdb->prefix}wc_orders_meta")))) {
+        $wpdb->delete("{$wpdb->prefix}wc_orders_meta", ['meta_key' => $key]); // phpcs:ignore
+    }
+}
