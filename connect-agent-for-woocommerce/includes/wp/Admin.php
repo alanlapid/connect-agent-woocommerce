@@ -167,7 +167,8 @@ final class Admin
         $pick('sign', (string) $s['sign'], ['' => 'Off', 'sign' => 'Sign each message', 'promise' => 'Sign each message, and promise it: providers then turn down a message that is not signed']);
 
         echo '<h3>Answers without waiting</h3>';
-        $box('bell', '1', !empty($s['bell']), 'Let providers tell your shop the moment an agent answered (otherwise your shop looks every few minutes)');
+        $box('bell', '1', !empty($s['bell']), 'Let providers tell your shop the moment an agent answered');
+        echo '<p class="description" style="margin:0 0 .6em 1.7em">With it on, a reply is noted on the order as it arrives. With it off, replies show on the customer’s account page, and your shop looks for the answer to a question by itself: a minute after you ask, then less and less often, up to once an hour.</p>';
 
         echo '<h3>What your shop may start with an agent</h3><p>Published as a list that every customer can read. Each kind stays off for a customer until they turn it on at their provider, and you send nothing they did not allow.</p>';
         $box('playbook[inform]', '1', !empty($s['playbook']['inform']), 'Order updates, as a kind the customer can turn on and off');

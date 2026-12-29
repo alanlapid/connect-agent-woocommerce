@@ -14,6 +14,7 @@ final class Notifications
 {
     private const HOOK = 'xac_wc_send';
     private const GROUP = 'connect-agent';
+    private const LOOK = 'xac_wc_look';
     /** Replies to one message that are noted on its order. */
     private const NOTES = 10;
 
@@ -32,6 +33,7 @@ final class Notifications
             }
         });
         add_action(self::HOOK, [self::class, 'send'], 10, 5);
+        add_action(self::LOOK, [self::class, 'look'], 10, 4);
     }
 
     private static function shop(): string
@@ -86,8 +88,52 @@ final class Notifications
     }
 
     /**
+     * A question was sent [proposal 0007]: the shop looks for what the customer lent by itself, whether or not a
+     * provider rings. A ring may be lost, a provider may have no bell, and the shop may leave its own off [0009, 5].
+     * $until: when the question ends. The first look comes after a minute, each later one after twice as long, up to an hour.
+     */
+    public static function watch(int $user, string $id, int $until, int $wait = 60): void
+    {
+        if (time() + $wait < $until) {
+            as_schedule_single_action(time() + $wait, self::LOOK, [$user, $id, $until, $wait], self::GROUP);
+        }
+    }
+
+    /** One look of watch(). It stops when the datum is there, when the message is no longer among those of this connection, and when the question ends. */
+    public static function look(int $user, string $id, int $until, int $wait): void
+    {
+        $waits = static function () use ($user, $id): bool {
+            $list = get_user_meta($user, '_xac_wc_messages', true);
+            foreach (is_array($list) ? $list : [] as $m) {
+                if (($m['id'] ?? null) === $id) {
+                    return empty($m['given']);
+                }
+            }
+            return false;
+        };
+        if (!self::connected($user) || !$waits()) {
+            return;
+        }
+        try {
+            // Inbox keeps the interval of v0.1 between two requests [7.2]: a look that comes too early asks nobody.
+            $view = Plugin::kit()->inbox->replies((string) $user, $id);
+            self::updated(['account' => (string) $user, 'id' => $id] + $view);
+            if (!empty($view['given']) || !empty($view['done'])) {
+                return;
+            }
+        } catch (XacError $e) {
+            if (in_array($e->code_, ['no_such_task', 'not_connected', 'reconnect'], true)) {
+                return;
+            }
+            // The provider is out of reach: the next look asks again.
+        }
+        self::watch($user, $id, $until, min($wait * 2, HOUR_IN_SECONDS));
+    }
+
+    /**
      * The provider rang, and the message has something new [proposal 0009]: the shop hears of a reply at once, as a
-     * private note on the order. The text is from a stranger: it is written out as text, with nothing hidden.
+     * private note on the order. The text is from a stranger: it is written out as text, with nothing hidden. Also
+     * called with what a look of the shop's own found (look()): a note is written once, whoever brings it.
      */
     public static function updated(array $news): void
     {
