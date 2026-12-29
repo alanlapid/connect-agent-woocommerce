@@ -70,7 +70,11 @@ final class Orders
             $sent = Plugin::kit()->inbox->move((string) $user, $kind, ['operationId' => "$name-" . $order->get_id(), 'revision' => $revision, 'subject' => (string) $order->get_id(), 'messageId' => Util::uuid()] + $o);
             Notifications::remember($user, ['id' => $sent['id'], 'text' => $o['text'], 'at' => time(), 'order' => $order->get_id()]);
             if ($kind === 'ask') {
-                Notifications::watch($user, $sent['id'], (int) $o['expires']);
+                try {
+                    Notifications::watch($user, $sent['id'], (int) $o['expires']);
+                } catch (\Throwable $e) { // the question went out all the same: the note below must say so
+                    error_log('[xagentconnect] watch: ' . $e->getMessage()); // phpcs:ignore
+                }
             }
             $order->add_order_note($sent['understood'] ? 'Connect Agent: sent to the customer’s agent. The customer decides at their provider; you are told only if they agree.' : 'Connect Agent: sent, but the customer’s provider did not say that it read it as a question or a proposal. It shows there as a message.');
         } catch (XacError $e) {

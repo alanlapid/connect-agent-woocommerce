@@ -91,27 +91,29 @@ final class Notifications
      * A question was sent [proposal 0007]: the shop looks for what the customer lent by itself, whether or not a
      * provider rings. A ring may be lost, a provider may have no bell, and the shop may leave its own off [0009, 5].
      * $until: when the question ends. The first look comes after a minute, each later one after twice as long, up to an hour.
+     * The scheduler is given a hash of $id, not $id: the provider chose that name, of any length and with any bytes.
      */
     public static function watch(int $user, string $id, int $until, int $wait = 60): void
     {
         if (time() + $wait < $until) {
-            as_schedule_single_action(time() + $wait, self::LOOK, [$user, $id, $until, $wait], self::GROUP);
+            as_schedule_single_action(time() + $wait, self::LOOK, [$user, hash('sha256', $id), $until, $wait], self::GROUP);
         }
     }
 
-    /** One look of watch(). It stops when the datum is there, when the message is no longer among those of this connection, and when the question ends. */
-    public static function look(int $user, string $id, int $until, int $wait): void
+    /**
+     * One look of watch(). It stops when the datum is there, when the message is no longer among those of this
+     * connection, and when the question ends. $key: the hash of the message's id, as watch() gave it.
+     */
+    public static function look(int $user, string $key, int $until, int $wait): void
     {
-        $waits = static function () use ($user, $id): bool {
-            $list = get_user_meta($user, '_xac_wc_messages', true);
-            foreach (is_array($list) ? $list : [] as $m) {
-                if (($m['id'] ?? null) === $id) {
-                    return empty($m['given']);
-                }
+        $id = null;
+        $list = get_user_meta($user, '_xac_wc_messages', true);
+        foreach (is_array($list) ? $list : [] as $m) {
+            if (is_string($m['id'] ?? null) && hash_equals($key, hash('sha256', $m['id'])) && empty($m['given'])) {
+                $id = $m['id'];
             }
-            return false;
-        };
-        if (!self::connected($user) || !$waits()) {
+        }
+        if ($id === null || time() >= $until || !self::connected($user)) {
             return;
         }
         try {
@@ -126,6 +128,11 @@ final class Notifications
                 return;
             }
             // The provider is out of reach: the next look asks again.
+        } catch (\Throwable $e) {
+            // Something of the shop's own failed, such as its database for a moment. The looks go on, no more often
+            // than before, and Action Scheduler records this one as failed.
+            self::watch($user, $id, $until, min($wait * 2, HOUR_IN_SECONDS));
+            throw $e;
         }
         self::watch($user, $id, $until, min($wait * 2, HOUR_IN_SECONDS));
     }

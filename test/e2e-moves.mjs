@@ -74,6 +74,10 @@ async function run(name, { bell, experimental = ALL }, body) {
       orderScreen: async order => { await admin.goto(`${SHOP}/wp-admin/admin.php?page=wc-orders&action=edit&id=${order}`); return admin.locator("body").innerText(); },
       /** The question that waits at the provider, opened; or null. */
       question: async () => { const a = (await dev.provider.asks.list(OWNER)).find(x => x.status === "pending"); if (a) await page.goto(`${dev.browserOrigin}/connections/asks/${a.id}`); return a ?? null; },
+      /** The looks that the shop has planned and not yet made: [customer, hash of the message's id, end, wait]. */
+      looks: async () => JSON.parse(await php('echo json_encode(array_values(array_map(fn ($a) => $a->get_args(), as_get_scheduled_actions(["hook" => "xac_wc_look", "status" => "pending", "per_page" => 50]))));')),
+      /** One look, made now, as the scheduler would. Says what it threw, or "quiet". */
+      look: ([u, key, end, wait], before = "") => php(`${before} try { Xac\\Wp\\Notifications::look(${u}, "${key}", ${end}, ${wait}); echo "quiet"; } catch (Throwable $e) { echo $e->getMessage(); }`),
       /** The proposals of the site that wait at the provider. */
       proposals: async () => (await dev.provider.actions.list(OWNER)).filter(p => p.from === "site" && p.status === "pending"),
     };
@@ -114,6 +118,22 @@ if (want("off")) await run("bell off", { bell: false }, async t => {
   await until("the lent phone in the shop", async () => { await t.work("xac_wc_look").catch(() => {}); return /The customer lent what you asked for/.test(await t.notes(a)); }, 90_000, 5000);
   assert.equal(await t.lent(), `tel=+34600123456@${a}`); assert.equal(await t.rings(), 0);
   assert.match(await t.orderScreen(a), /\+34600123456/); await picture("order-phone", admin); step("a lent phone number reaches the order without a ring, by the shop's own looks");
+
+  // --- the looks end with the answer. Only the question that was replaced is still looked for ---
+  const given = await php(`${me} foreach (get_user_meta((int) $u, "_xac_wc_messages", true) as $m) { if (!empty($m["given"])) { echo hash("sha256", $m["id"]); } }`);
+  const [left, ...more] = await t.looks(); assert.deepEqual(more, []); assert.match(left[1], /^[0-9a-f]{64}$/); assert.notEqual(left[1], given); assert.match(given, /^[0-9a-f]{64}$/);
+  step("answered: no look is planned for that question any more");
+  // Something of the shop's own fails during a look: the looks go on, later, and the failure is not swallowed.
+  const broken = 'add_filter("update_user_metadata", function ($c, $o, $k) { if ($k === "_xac_wc_messages") { throw new RuntimeException("the database is away"); } return $c; }, 10, 3);';
+  assert.equal(await t.look(left, broken), "the database is away");
+  const next = [left[0], left[1], left[2], Math.min(left[3] * 2, 3600)];
+  assert.deepEqual((await t.looks()).sort((x, y) => x[3] - y[3]), [left, next]); step("a look that fails in the shop plans the next one, after twice as long");
+  // A name of any length and with any bytes, as a provider may give a message: the scheduler gets its hash, and a look for a message that is not there plans nothing.
+  await php(`Xac\\Wp\\Notifications::watch(${left[0]}, str_repeat("\\xff", 9000), time() + 3600);`);
+  const odd = (await t.looks()).find(l => l[1] !== left[1]); assert.match(odd[1], /^[0-9a-f]{64}$/);
+  assert.equal(await t.look(odd), "quiet"); assert.equal((await t.looks()).length, 3);
+  await php(`as_unschedule_action("xac_wc_look", json_decode('${JSON.stringify(odd)}', true), "connect-agent"); as_unschedule_action("xac_wc_look", json_decode('${JSON.stringify(next)}', true), "connect-agent");`);
+  assert.deepEqual(await t.looks(), [left]); step("a message id of 9,000 odd bytes: planned by its hash, and a look for a message the shop does not have plans nothing");
 
   // --- a proposal, and the customer chooses none: the shop is told nothing ---
   await t.orderAction(a, "xac_wc_offer_delay");
@@ -166,11 +186,17 @@ if (want("on")) await run("bell on", { bell: true }, async t => {
   assert.deepEqual(await t.proposals(), []); step("a kind the customer turned off: sent, nothing prepared, and the shop is told the same");
 
   // --- the customer disconnects at the shop ---
+  const planned = await t.looks(); assert.ok(planned.length);
   await page.goto(`${SHOP}/my-account/connect-agent/`); await press("Disconnect", page); await page.waitForLoadState("networkidle");
   assert.equal(await php(`${me} echo $h ? "connected" : "gone";`), "gone");
   await until("the end at the provider", async () => (await dev.provider.connections.list(OWNER)).length === 0);
   const screen = await t.orderScreen(a); assert.match(screen, /This customer has no agent connected\./);
   assert.equal(await admin.locator('select[name="wc_order_action"] option[value^="xac_wc_"]').count(), 0); step("disconnected at the shop: the provider knows, and the order screen offers nothing");
+  // The looks that were planned for its questions: each plans no other.
+  const still = await t.looks();
+  for (const l of planned) assert.equal(await t.look(l), "quiet");
+  assert.deepEqual(await t.looks(), still);
+  assert.equal(await php(`${me} echo json_encode(get_user_meta((int) $u, "_xac_wc_messages", true));`), '""'); step("after the disconnection a look that was planned plans no other, and what was said to the agent is gone");
 });
 
 if (want("0.1")) await run("0.1", { bell: true, experimental: {} }, async t => {
