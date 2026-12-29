@@ -13,6 +13,7 @@
 | What the shop starts, and the doorbell, beyond the straight path: the bell off, a question asked twice and declined, the other option of a proposal and none, a proposal sent twice and taken back, a kind turned off, a connection of 0.1 | `node test/e2e-moves.mjs [pictures]` | as e2e-02.mjs; takes about 4 minutes |
 | The checks of a ring, without a network | `php test/review.php` | PHP 8.1 |
 | Attacks on the 0.2 drafts: forged, repeated and flooding events, hostile and endless replies, a slow provider, the settings without a nonce | `node test/security-02.mjs` | as e2e-02.mjs; takes about 3 minutes |
+| Uninstalling leaves nothing: the table, the options, what was kept with customers, and the plugin's tasks in the scheduler | `node test/uninstall.mjs` | `WP`, `WPCLI`; the plugin active, no agent connected |
 | A real upgrade from the release before, with an agent connected | `ZIP=new.zip node test/upgrade.mjs` | as e2e-02.mjs; the shop running the old version |
 
 A local shop: WordPress, WooCommerce, pretty permalinks, a customer `ana` / `anapass`, served on 127.0.0.1:8080 by

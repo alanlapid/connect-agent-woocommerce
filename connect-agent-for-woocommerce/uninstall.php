@@ -26,6 +26,22 @@ if (class_exists('WooCommerce')) {
         error_log('[xagentconnect] uninstall: ' . $e->getMessage()); // phpcs:ignore
     }
 }
+// What the plugin left with the scheduler of WooCommerce: its finished and failed tasks name customers and what was sent.
+if (function_exists('as_get_scheduled_actions') && class_exists('ActionScheduler_Store')) {
+    try {
+        for ($n = 0; $n < 100; $n++) {
+            $ids = as_get_scheduled_actions(['group' => 'connect-agent', 'status' => '', 'per_page' => 200], 'ids');
+            if (!$ids) {
+                break;
+            }
+            foreach ($ids as $id) {
+                ActionScheduler_Store::instance()->delete_action($id);
+            }
+        }
+    } catch (Throwable $e) {
+        error_log('[xagentconnect] uninstall: ' . $e->getMessage()); // phpcs:ignore
+    }
+}
 $wpdb->query("DROP TABLE IF EXISTS {$wpdb->prefix}xac_records"); // phpcs:ignore
 delete_option('xac_wc_key');
 delete_option('xac_wc_settings');

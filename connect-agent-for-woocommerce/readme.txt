@@ -48,6 +48,7 @@ A full page cache or a firewall must let through /.well-known/agent-client/, /ag
 * A phone number that a customer lends now reaches the order when the doorbell is off, or when a ring is lost: after a question the shop looks by itself, a minute after asking and then less and less often, up to once an hour.
 * The setting for the doorbell says what happens with it on and with it off.
 * When a provider says days later that a customer disconnected, the shop no longer answers that a request had not run if its record of that request may be gone by then.
+* Uninstalling also removes the plugin's tasks, finished ones included, from the scheduler of WooCommerce.
 * No deprecation notice on PHP 8.5.
 
 = 0.2.0 =
